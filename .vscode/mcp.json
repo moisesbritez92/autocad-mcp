@@ -1,0 +1,16 @@
+{
+  "servers": {
+    "autocad": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${workspaceFolder}/dist/index.js"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "AUTOCAD_CONSOLE_PATH": "C:\\Program Files\\Autodesk\\AutoCAD 2026\\accoreconsole.exe",
+        "AUTOCAD_SCRIPTS_DIR": "${workspaceFolder}\\scripts"
+      }
+    }
+  }
+}

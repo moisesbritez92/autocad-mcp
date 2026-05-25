@@ -15,80 +15,82 @@ namespace AutoCAD.MCP.Plugin
     {
         public object Process(McpCommandRequest request)
         {
-            switch (request.Command.ToLower())
+            // Normalize: lowercase + strip underscores so PascalCase ("CountEntities")
+            // and snake_case ("count_entities") both resolve to the same key.
+            switch (request.Command.ToLower().Replace("_", ""))
             {
                 // ── Existing ──────────────────────────
-                case "create_line":           return CreateLine(request.Args);
-                case "get_layers":            return GetLayers();
-                case "create_layer":          return CreateLayer(request.Args);
-                case "insert_block":          return InsertBlock(request.Args);
-                case "run_command":           return RunCommand(request.Args);
-                case "run_lsp_script":        return RunLspScript(request.Args);
+                case "createline":           return CreateLine(request.Args);
+                case "getlayers":            return GetLayers();
+                case "createlayer":          return CreateLayer(request.Args);
+                case "insertblock":          return InsertBlock(request.Args);
+                case "runcommand":           return RunCommand(request.Args);
+                case "runlspscript":        return RunLspScript(request.Args);
 
                 // ── Geometry Advanced ─────────────────
-                case "create_circle":         return CreateCircle(request.Args);
-                case "create_arc":            return CreateArc(request.Args);
-                case "create_polyline":       return CreatePolyline(request.Args);
-                case "create_rectangle":      return CreateRectangle(request.Args);
-                case "create_hatch":          return CreateHatch(request.Args);
-                case "create_ellipse":        return CreateEllipse(request.Args);
-                case "create_spline":         return CreateSpline(request.Args);
-                case "create_mtext":          return CreateMText(request.Args);
-                case "create_text":           return CreateText(request.Args);
+                case "createcircle":         return CreateCircle(request.Args);
+                case "createarc":            return CreateArc(request.Args);
+                case "createpolyline":       return CreatePolyline(request.Args);
+                case "createrectangle":      return CreateRectangle(request.Args);
+                case "createhatch":          return CreateHatch(request.Args);
+                case "createellipse":        return CreateEllipse(request.Args);
+                case "createspline":         return CreateSpline(request.Args);
+                case "createmtext":          return CreateMText(request.Args);
+                case "createtext":           return CreateText(request.Args);
 
                 // ── Query & Measurement ───────────────
-                case "query_entities":        return QueryEntities(request.Args);
-                case "get_entity_properties": return GetEntityProperties(request.Args);
-                case "measure_distance":      return MeasureDistance(request.Args);
-                case "measure_area":          return MeasureArea(request.Args);
-                case "count_entities":        return CountEntities(request.Args);
-                case "get_drawing_extents":   return GetDrawingExtents();
+                case "queryentities":        return QueryEntities(request.Args);
+                case "getentityproperties": return GetEntityProperties(request.Args);
+                case "measuredistance":      return MeasureDistance(request.Args);
+                case "measurearea":          return MeasureArea(request.Args);
+                case "countentities":        return CountEntities(request.Args);
+                case "getdrawingextents":   return GetDrawingExtents();
 
                 // ── Modify / Transform ────────────────
-                case "move_entities":         return MoveEntities(request.Args);
-                case "rotate_entities":       return RotateEntities(request.Args);
-                case "scale_entities":        return ScaleEntities(request.Args);
-                case "copy_entities":         return CopyEntities(request.Args);
-                case "mirror_entities":       return MirrorEntities(request.Args);
-                case "offset_entity":         return OffsetEntity(request.Args);
-                case "erase_entities":        return EraseEntities(request.Args);
-                case "change_layer":          return ChangeLayer(request.Args);
-                case "change_color":          return ChangeColor(request.Args);
+                case "moveentities":         return MoveEntities(request.Args);
+                case "rotateentities":       return RotateEntities(request.Args);
+                case "scaleentities":        return ScaleEntities(request.Args);
+                case "copyentities":         return CopyEntities(request.Args);
+                case "mirrorentities":       return MirrorEntities(request.Args);
+                case "offsetentity":         return OffsetEntity(request.Args);
+                case "eraseentities":        return EraseEntities(request.Args);
+                case "changelayer":          return ChangeLayer(request.Args);
+                case "changecolor":          return ChangeColor(request.Args);
 
                 // ── Block Management ──────────────────
-                case "list_blocks":           return ListBlocks();
-                case "explode_block":         return ExplodeBlock(request.Args);
-                case "get_block_attributes":  return GetBlockAttributes(request.Args);
-                case "set_block_attribute":   return SetBlockAttribute(request.Args);
+                case "listblocks":           return ListBlocks();
+                case "explodeblock":         return ExplodeBlock(request.Args);
+                case "getblockattributes":  return GetBlockAttributes(request.Args);
+                case "setblockattribute":   return SetBlockAttribute(request.Args);
 
                 // ── Dimensions ────────────────────────
-                case "add_linear_dimension":  return AddLinearDimension(request.Args);
-                case "add_aligned_dimension": return AddAlignedDimension(request.Args);
-                case "add_radial_dimension":  return AddRadialDimension(request.Args);
+                case "addlineardimension":  return AddLinearDimension(request.Args);
+                case "addaligneddimension": return AddAlignedDimension(request.Args);
+                case "addradialdimension":  return AddRadialDimension(request.Args);
 
                 // ── Annotations ───────────────────────
-                case "create_leader":         return CreateLeader(request.Args);
-                case "create_table":          return CreateTable(request.Args);
-                case "update_text":           return UpdateText(request.Args);
+                case "createleader":         return CreateLeader(request.Args);
+                case "createtable":          return CreateTable(request.Args);
+                case "updatetext":           return UpdateText(request.Args);
 
                 // ── Layer Management ──────────────────
-                case "set_layer_properties":  return SetLayerProperties(request.Args);
-                case "delete_layer":          return DeleteLayer(request.Args);
-                case "set_current_layer":     return SetCurrentLayer(request.Args);
+                case "setlayerproperties":  return SetLayerProperties(request.Args);
+                case "deletelayer":          return DeleteLayer(request.Args);
+                case "setcurrentlayer":     return SetCurrentLayer(request.Args);
 
                 // ── Document ──────────────────────────
-                case "save_drawing":          return SaveDrawing(request.Args);
-                case "zoom_extents":          return ZoomExtents();
+                case "savedrawing":          return SaveDrawing(request.Args);
+                case "zoomextents":          return ZoomExtents();
                 case "undo":                  return Undo(request.Args);
 
                 // ── Advanced ──────────────────────────
-                case "create_region":             return CreateRegion(request.Args);
-                case "trim_entity":               return TrimEntity(request.Args);
-                case "extend_entity":             return ExtendEntity(request.Args);
-                case "add_angular_dimension":     return AddAngularDimension(request.Args);
-                case "auto_dimension_room":       return AutoDimensionRoom(request.Args);
-                case "create_block_definition":   return CreateBlockDefinition(request.Args);
-                case "purge_drawing":             return PurgeDrawing();
+                case "createregion":             return CreateRegion(request.Args);
+                case "trimentity":               return TrimEntity(request.Args);
+                case "extendentity":             return ExtendEntity(request.Args);
+                case "addangulardimension":     return AddAngularDimension(request.Args);
+                case "autodimensionroom":       return AutoDimensionRoom(request.Args);
+                case "createblockdefinition":   return CreateBlockDefinition(request.Args);
+                case "purgedrawing":             return PurgeDrawing();
 
                 default:
                     throw new ArgumentException($"Unknown command: {request.Command}");

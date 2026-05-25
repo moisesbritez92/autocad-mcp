@@ -429,9 +429,9 @@
 )
 
 (defun c:ExtractContext (/ outfile outdir)
-  (setq outdir "C:/Users/moise/Documents/010_MCP/outputs")
+  (setq outdir "C:/Users/moise/Documents/010_MCP_CAD/outputs")
   (if (not (vl-file-directory-p outdir)) (vl-mkdir outdir))
-  (setq outfile (strcat outdir "/plano-contexto.json"))
+  (setq outfile (strcat outdir "/bloque-admin-contexto.json"))
   (oc:write-context-json outfile)
   (princ (strcat "\nContext extracted to: " outfile "\n"))
   (princ)

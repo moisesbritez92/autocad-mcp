@@ -1,0 +1,4 @@
+(load "c:/Users/moise/Documents/010_MCP_CAD/scripts/test_insert_electrical.lsp")
+TestInsertElectrical
+_QSAVE
+_QUIT

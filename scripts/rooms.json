@@ -1,0 +1,1405 @@
+[
+  {
+    "id": 1,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN DE INVESTIGACIÓN",
+    "cx": 1926.87,
+    "cy": 940.89,
+    "bounds": {
+      "xmin": 1924.7574,
+      "ymin": 938.6742,
+      "xmax": 1929.0324,
+      "ymax": 942.656
+    },
+    "door": {
+      "wall": "T",
+      "pos": 0.75
+    },
+    "notes": "Puerta confirmada en muro T cerca de extremo derecho"
+  },
+  {
+    "id": 2,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN DE GESTIÓN DE CALIDAD",
+    "cx": 1931.26,
+    "cy": 947.97,
+    "bounds": {
+      "xmin": 1929.1824,
+      "ymin": 944.956,
+      "xmax": 1933.1324,
+      "ymax": 949.981
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 3,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN DE PLANIFICACIÓN",
+    "cx": 1926.35,
+    "cy": 945.07,
+    "bounds": {
+      "xmin": 1924.7824,
+      "ymin": 942.806,
+      "xmax": 1927.7824,
+      "ymax": 946.806
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 13,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN CPI",
+    "cx": 1939.56,
+    "cy": 921.54,
+    "bounds": {
+      "xmin": 1937.4824,
+      "ymin": 919.056,
+      "xmax": 1941.4824,
+      "ymax": 923.556
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 14,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN POSGRADO",
+    "cx": 1935.39,
+    "cy": 921.53,
+    "bounds": {
+      "xmin": 1933.3324,
+      "ymin": 919.056,
+      "xmax": 1937.3368,
+      "ymax": 923.556
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 15,
+    "floor": "P1",
+    "type": "SALA",
+    "name": "SALA DE REUNIONES",
+    "cx": 1944.4,
+    "cy": 934.81,
+    "bounds": {
+      "xmin": 1941.7076,
+      "ymin": 930.656,
+      "xmax": 1946.8824,
+      "ymax": 938.356
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 16,
+    "floor": "P1",
+    "type": "SALA",
+    "name": "ESTAR SALA DE PROF.",
+    "cx": 1943.91,
+    "cy": 928.18,
+    "bounds": {
+      "xmin": 1941.6324,
+      "ymin": 925.356,
+      "xmax": 1945.8824,
+      "ymax": 930.356
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 17,
+    "floor": "P1",
+    "type": "SERVICIO",
+    "name": "FOTOCOPIA/ LIBRERÍA",
+    "cx": 1943.95,
+    "cy": 923.25,
+    "bounds": {
+      "xmin": 1941.6324,
+      "ymin": 919.056,
+      "xmax": 1945.8824,
+      "ymax": 925.206
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 18,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN DE RELACIONES NAC. E INT.",
+    "cx": 1927.57,
+    "cy": 929.34,
+    "bounds": {
+      "xmin": 1924.7824,
+      "ymin": 927.356,
+      "xmax": 1930.2824,
+      "ymax": 930.431
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 19,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN DE TALENTO HUMANO",
+    "cx": 1926.9,
+    "cy": 925.85,
+    "bounds": {
+      "xmin": 1924.7824,
+      "ymin": 923.706,
+      "xmax": 1929.0324,
+      "ymax": 927.206
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 20,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN ACADÉMICA",
+    "cx": 1940.08,
+    "cy": 948.29,
+    "bounds": {
+      "xmin": 1938.5324,
+      "ymin": 945.956,
+      "xmax": 1941.4824,
+      "ymax": 949.956
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 21,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN DE EXTENSIÓN",
+    "cx": 1931.3,
+    "cy": 940.84,
+    "bounds": {
+      "xmin": 1929.1824,
+      "ymin": 938.5742,
+      "xmax": 1933.1824,
+      "ymax": 942.656
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 22,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "SECRETARÍA DE TALENTO HUMANO",
+    "cx": 1931.81,
+    "cy": 928.55,
+    "bounds": {
+      "xmin": 1930.4324,
+      "ymin": 925.356,
+      "xmax": 1933.1921,
+      "ymax": 930.431
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 23,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "COORDINACIÓN DE BIENESTAR",
+    "cx": 1944.02,
+    "cy": 940.62,
+    "bounds": {
+      "xmin": 1941.6324,
+      "ymin": 938.656,
+      "xmax": 1945.8824,
+      "ymax": 942.206
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 24,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "COORDINACIÓN DE LABORATORIO",
+    "cx": 1944.03,
+    "cy": 944.37,
+    "bounds": {
+      "xmin": 1941.6824,
+      "ymin": 942.231,
+      "xmax": 1945.8824,
+      "ymax": 945.856
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 25,
+    "floor": "P1",
+    "type": "OFICINA",
+    "name": "COORDINACIÓN DE INFORMÁTICA",
+    "cx": 1944.04,
+    "cy": 948.26,
+    "bounds": {
+      "xmin": 1941.6824,
+      "ymin": 945.881,
+      "xmax": 1945.8824,
+      "ymax": 949.956
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 50,
+    "floor": "P1",
+    "type": "BANO",
+    "name": "SS.HH MASCULINO",
+    "cx": 1929.1,
+    "cy": 920.93,
+    "bounds": {
+      "xmin": 1927.6324,
+      "ymin": 919.056,
+      "xmax": 1930.2824,
+      "ymax": 922.306
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 51,
+    "floor": "P1",
+    "type": "BANO",
+    "name": "SS.HH FEMENINO",
+    "cx": 1926.23,
+    "cy": 921.97,
+    "bounds": {
+      "xmin": 1924.7824,
+      "ymin": 919.056,
+      "xmax": 1927.4744,
+      "ymax": 923.556
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 52,
+    "floor": "P1",
+    "type": "BANO",
+    "name": "SS.HH INCLUSIVO",
+    "cx": 1931.78,
+    "cy": 920.15,
+    "bounds": {
+      "xmin": 1930.4324,
+      "ymin": 919.056,
+      "xmax": 1933.1824,
+      "ymax": 921.006
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 53,
+    "floor": "P1",
+    "type": "BANO",
+    "name": "SS.HH",
+    "cx": 1944.35,
+    "cy": 919.92,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 54,
+    "floor": "P1",
+    "type": "JARDIN",
+    "name": "JARDÍN INTERIOR",
+    "cx": 1935.27,
+    "cy": 934.81,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 55,
+    "floor": "P1",
+    "type": "BANO",
+    "name": "SS.HH MASCULINO",
+    "cx": 1937.24,
+    "cy": 948.19,
+    "bounds": {
+      "ymin": 947.21,
+      "ymax": 949.96,
+      "xmin": 1935.93,
+      "xmax": 1938.38
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 56,
+    "floor": "P1",
+    "type": "BANO",
+    "name": "SS.HH FEMENINO",
+    "cx": 1934.63,
+    "cy": 948.08,
+    "bounds": {
+      "ymin": 947.21,
+      "ymax": 949.96,
+      "xmin": 1933.33,
+      "xmax": 1935.78
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 57,
+    "floor": "P1",
+    "type": "BANO",
+    "name": "SS.HH INCLUSIVO",
+    "cx": 1925.73,
+    "cy": 948.69,
+    "bounds": {
+      "ymin": 946.96,
+      "ymax": 949.96,
+      "xmin": 1924.78,
+      "xmax": 1926.73
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 4,
+    "floor": "P2",
+    "type": "OFICINA",
+    "name": "CONSEJO DIRECTIVO",
+    "cx": 1985.04,
+    "cy": 891.07,
+    "bounds": {
+      "ymin": 887.01,
+      "ymax": 894.71,
+      "xmax": 1987.54,
+      "xmin": 1982.36
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 5,
+    "floor": "P2",
+    "type": "SALA",
+    "name": "SALA DE REUNIONES",
+    "cx": 1984.53,
+    "cy": 884.5,
+    "bounds": {
+      "ymin": 877.56,
+      "ymax": 886.71,
+      "xmax": 1986.54,
+      "xmin": 1982.29
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 6,
+    "floor": "P2",
+    "type": "OFICINA",
+    "name": "DECANATO",
+    "cx": 1984.33,
+    "cy": 879.73,
+    "bounds": {
+      "ymin": 877.56,
+      "ymax": 886.71,
+      "xmax": 1986.54,
+      "xmin": 1982.29
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 7,
+    "floor": "P2",
+    "type": "OFICINA",
+    "name": "MECIP",
+    "cx": 1976.03,
+    "cy": 877.82,
+    "bounds": {
+      "ymin": 875.41,
+      "ymax": 879.91,
+      "xmax": 1977.99,
+      "xmin": 1973.99
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 8,
+    "floor": "P2",
+    "type": "OFICINA",
+    "name": "VICEDECANATO",
+    "cx": 1980.22,
+    "cy": 877.79,
+    "bounds": {
+      "ymin": 875.41,
+      "ymax": 879.91,
+      "xmax": 1982.09,
+      "xmin": 1978.14
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 9,
+    "floor": "P2",
+    "type": "OFICINA",
+    "name": "AUDITORIA INTERNA",
+    "cx": 1968.22,
+    "cy": 885.58,
+    "bounds": {
+      "ymin": 883.71,
+      "ymax": 886.78,
+      "xmax": 1970.94,
+      "xmin": 1965.44
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 10,
+    "floor": "P2",
+    "type": "OFICINA",
+    "name": "SECRETARIA GENERAL",
+    "cx": 1972.6,
+    "cy": 884.5,
+    "bounds": {
+      "ymin": 881.71,
+      "ymax": 886.78,
+      "xmax": 1973.79,
+      "xmin": 1971.09
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 11,
+    "floor": "P2",
+    "type": "OFICINA",
+    "name": "UOC",
+    "cx": 1967.64,
+    "cy": 881.89,
+    "bounds": {
+      "ymin": 880.06,
+      "ymax": 883.56,
+      "xmax": 1969.69,
+      "xmin": 1965.44
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 12,
+    "floor": "P2",
+    "type": "ESPERA",
+    "name": "ESTAR RECEPCIÓN",
+    "cx": 1978.16,
+    "cy": 883.89,
+    "bounds": {
+      "ymin": 880.11,
+      "ymax": 886.73,
+      "xmax": 1982.14,
+      "xmin": 1973.99
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 26,
+    "floor": "PB",
+    "type": "SERVICIO",
+    "name": "ARCHIVO",
+    "cx": 1943.68,
+    "cy": 900.73,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 27,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN ADMINISTRATIVA",
+    "cx": 1943.85,
+    "cy": 884.55,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 28,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "TESORERIA",
+    "cx": 1944.49,
+    "cy": 878.64,
+    "bounds": {
+      "ymax": 881.56,
+      "ymin": 875.41,
+      "xmax": 1945.88,
+      "xmin": 1942.88
+    },
+    "notes": "",
+    "door": {
+      "wall": "L",
+      "pos": 0.91
+    }
+  },
+  {
+    "id": 29,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "CONTABILIDAD",
+    "cx": 1939.6,
+    "cy": 876.95,
+    "bounds": {
+      "ymax": 881.56,
+      "ymin": 875.41,
+      "xmax": 1941.48,
+      "xmin": 1937.48
+    },
+    "notes": "",
+    "door": {
+      "wall": "L",
+      "pos": 0.642
+    }
+  },
+  {
+    "id": 30,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "PERCEPTORIA",
+    "cx": 1939.54,
+    "cy": 885.47,
+    "bounds": {
+      "ymax": 886.78,
+      "ymin": 883.71,
+      "xmax": 1941.48,
+      "xmin": 1937.48
+    },
+    "notes": "",
+    "door": {
+      "wall": "B",
+      "pos": 0.863
+    }
+  },
+  {
+    "id": 31,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "CONTABILIDAD",
+    "cx": 1935.34,
+    "cy": 877.6,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 32,
+    "floor": "PB",
+    "type": "SALUD",
+    "name": "ENFERMERÍA/ LACTANCIA",
+    "cx": 1926.92,
+    "cy": 883.7,
+    "bounds": {
+      "ymax": 886.78,
+      "ymin": 880.06,
+      "xmax": 1928.98,
+      "xmin": 1924.78
+    },
+    "notes": "",
+    "door": {
+      "wall": "L",
+      "pos": 0.771
+    }
+  },
+  {
+    "id": 33,
+    "floor": "PB",
+    "type": "SERVICIO",
+    "name": "PATRIMONIO",
+    "cx": 1931.18,
+    "cy": 884.34,
+    "bounds": {
+      "ymax": 886.78,
+      "ymin": 881.71,
+      "xmax": 1933.13,
+      "xmin": 1929.23
+    },
+    "notes": "",
+    "door": {
+      "wall": "B",
+      "pos": 0.872
+    }
+  },
+  {
+    "id": 34,
+    "floor": "PB",
+    "type": "BOVEDA",
+    "name": "CAJA FUERTE",
+    "cx": 1942.61,
+    "cy": 877.16,
+    "bounds": {
+      "ymax": 877.56,
+      "ymin": 875.56,
+      "xmax": 1942.73,
+      "xmin": 1941.63
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 35,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "SECRETARÍAS",
+    "cx": 1942.7,
+    "cy": 904.5,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 36,
+    "floor": "PB",
+    "type": "BANO",
+    "name": "SS.HH MASCULINO",
+    "cx": 1929.01,
+    "cy": 877.28,
+    "bounds": {
+      "ymax": 878.66,
+      "ymin": 875.41,
+      "xmax": 1930.28,
+      "xmin": 1927.63
+    },
+    "notes": "",
+    "door": {
+      "wall": "T",
+      "pos": 0.793
+    }
+  },
+  {
+    "id": 37,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN ELECTRICIDAD",
+    "cx": 1931.28,
+    "cy": 897.17,
+    "bounds": {
+      "ymax": 899.06,
+      "ymin": 894.92,
+      "xmax": 1933.18,
+      "xmin": 1929.13
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 38,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN ELECTRÓNICA",
+    "cx": 1926.91,
+    "cy": 897.22,
+    "bounds": {
+      "ymax": 899.06,
+      "ymin": 894.92,
+      "xmax": 1929.08,
+      "xmin": 1924.78
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 39,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN INFORMÁTICA",
+    "cx": 1926.38,
+    "cy": 901.58,
+    "bounds": {
+      "ymax": 903.16,
+      "ymin": 899.11,
+      "xmax": 1927.88,
+      "xmin": 1924.78
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 40,
+    "floor": "PB",
+    "type": "OFICINA",
+    "name": "DIRECCIÓN CIVIL",
+    "cx": 1931.34,
+    "cy": 904.15,
+    "bounds": {
+      "ymax": 906.31,
+      "ymin": 901.21,
+      "xmax": 1933.18,
+      "xmin": 1929.23
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 41,
+    "floor": "PB",
+    "type": "BANO",
+    "name": "SS.HH INCLUSIVO",
+    "cx": 1931.84,
+    "cy": 876.5,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 42,
+    "floor": "PB",
+    "type": "SISTEMA",
+    "name": "SISTEMA",
+    "cx": 1943.82,
+    "cy": 896.82,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 43,
+    "floor": "PB",
+    "type": "ESPERA",
+    "name": "MESA DE ENTRADA",
+    "cx": 1939.56,
+    "cy": 896.29,
+    "bounds": {
+      "ymax": 902.16,
+      "ymin": 894.92,
+      "xmax": 1941.48,
+      "xmin": 1937.48
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 44,
+    "floor": "PB",
+    "type": "ESPERA",
+    "name": "ESPERA DE ALUMNOS",
+    "cx": 1935.49,
+    "cy": 885.54,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 45,
+    "floor": "PB",
+    "type": "BANO",
+    "name": "SS.HH FEMENINO",
+    "cx": 1926.19,
+    "cy": 878.28,
+    "bounds": {
+      "ymax": 879.91,
+      "ymin": 875.41,
+      "xmax": 1927.48,
+      "xmin": 1924.78
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 46,
+    "floor": "PB",
+    "type": "JARDIN",
+    "name": "JARDÍN INTERIOR",
+    "cx": 1935.27,
+    "cy": 891.17,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 47,
+    "floor": "PB",
+    "type": "BANO",
+    "name": "SS.HH MASCULINO",
+    "cx": 1937.25,
+    "cy": 904.6,
+    "bounds": {
+      "ymax": 906.31,
+      "ymin": 903.56,
+      "xmax": 1938.38,
+      "xmin": 1935.93
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 48,
+    "floor": "PB",
+    "type": "BANO",
+    "name": "SS.HH FEMENINO",
+    "cx": 1934.63,
+    "cy": 904.49,
+    "bounds": {
+      "ymax": 906.31,
+      "ymin": 903.56,
+      "xmax": 1935.78,
+      "xmin": 1933.33
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 49,
+    "floor": "PB",
+    "type": "BANO",
+    "name": "SS.HH INCLUSIVO",
+    "cx": 1925.76,
+    "cy": 904.98,
+    "bounds": {
+      "ymax": 906.31,
+      "ymin": 903.31,
+      "xmax": 1926.73,
+      "xmin": 1924.78
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 58,
+    "floor": "P2",
+    "type": "BANO",
+    "name": "SS.HH",
+    "cx": 1983.21,
+    "cy": 876.44,
+    "bounds": {
+      "ymin": 875.56,
+      "ymax": 877.56,
+      "xmax": 1984.09,
+      "xmin": 1982.29
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 59,
+    "floor": "P2",
+    "type": "BANO",
+    "name": "SS.HH",
+    "cx": 1985.08,
+    "cy": 876.4,
+    "bounds": {
+      "ymin": 876.26,
+      "ymax": 877.56,
+      "xmax": 1985.59,
+      "xmin": 1984.24
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 60,
+    "floor": "P2",
+    "type": "BANO",
+    "name": "SS.HH MASCULINO",
+    "cx": 1969.66,
+    "cy": 877.34,
+    "bounds": {
+      "ymin": 875.41,
+      "ymax": 878.66,
+      "xmax": 1970.79,
+      "xmin": 1968.29
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 61,
+    "floor": "P2",
+    "type": "BANO",
+    "name": "SS.HH INCLUSIVO",
+    "cx": 1972.58,
+    "cy": 876.49,
+    "bounds": {
+      "ymin": 875.41,
+      "ymax": 877.36,
+      "xmax": 1973.84,
+      "xmin": 1971.09
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 62,
+    "floor": "P2",
+    "type": "BANO",
+    "name": "SS.HH FEMENINO",
+    "cx": 1966.89,
+    "cy": 878.29,
+    "bounds": {
+      "ymin": 875.41,
+      "ymax": 879.91,
+      "xmax": 1968.14,
+      "xmin": 1965.44
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 63,
+    "floor": "P2",
+    "type": "JARDIN",
+    "name": "JARDÍN INTERIOR",
+    "cx": 1976.01,
+    "cy": 891.17,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 64,
+    "floor": "P2",
+    "type": "BANO",
+    "name": "SS.HH MASCULINO",
+    "cx": 1977.85,
+    "cy": 904.48,
+    "bounds": {
+      "ymin": 903.56,
+      "ymax": 906.31,
+      "xmax": 1979.04,
+      "xmin": 1976.59
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 65,
+    "floor": "P3",
+    "type": "BANO",
+    "name": "SS.HH INCLUSIVO",
+    "cx": 1966.43,
+    "cy": 905.08,
+    "bounds": {
+      "ymin": 903.31,
+      "xmin": 1965.44,
+      "xmax": 1967.39,
+      "ymax": 906.31
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 66,
+    "floor": "P2",
+    "type": "BANO",
+    "name": "SS.HH FEMENINO",
+    "cx": 1975.24,
+    "cy": 904.32,
+    "bounds": {
+      "ymin": 903.56,
+      "ymax": 906.31,
+      "xmax": 1975.76,
+      "xmin": 1973.99
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 67,
+    "floor": "P3",
+    "type": "BANO",
+    "name": "SS.HH",
+    "cx": 1983.21,
+    "cy": 920.09,
+    "bounds": {
+      "ymin": 919.06,
+      "xmin": 1982.29,
+      "xmax": 1984.09,
+      "ymax": 921.06
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 68,
+    "floor": "P3",
+    "type": "BANO",
+    "name": "SS.HH",
+    "cx": 1985.08,
+    "cy": 920.05,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 69,
+    "floor": "P3",
+    "type": "BANO",
+    "name": "SS.HH MASCULINO",
+    "cx": 1969.66,
+    "cy": 920.99,
+    "bounds": {
+      "ymin": 919.06,
+      "xmin": 1968.29,
+      "xmax": 1970.79,
+      "ymax": 922.31
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 70,
+    "floor": "P3",
+    "type": "BANO",
+    "name": "SS.HH INCLUSIVO",
+    "cx": 1972.58,
+    "cy": 920.14,
+    "bounds": {
+      "ymin": 919.06,
+      "xmin": 1971.09,
+      "xmax": 1973.84,
+      "ymax": 921.01
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 71,
+    "floor": "P3",
+    "type": "BANO",
+    "name": "SS.HH FEMENINO",
+    "cx": 1966.89,
+    "cy": 921.94,
+    "bounds": {
+      "ymin": 919.06,
+      "xmin": 1965.44,
+      "xmax": 1968.14,
+      "ymax": 923.56
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 72,
+    "floor": "P3",
+    "type": "JARDIN",
+    "name": "JARDÍN INTERIOR",
+    "cx": 1976.01,
+    "cy": 934.82,
+    "bounds": null,
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 73,
+    "floor": "P3",
+    "type": "BANO",
+    "name": "SS.HH MASCULINO",
+    "cx": 1977.85,
+    "cy": 948.13,
+    "bounds": {
+      "ymin": 947.21,
+      "xmin": 1976.59,
+      "xmax": 1979.04,
+      "ymax": 949.96
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 74,
+    "floor": "P3",
+    "type": "BANO",
+    "name": "SS.HH INCLUSIVO",
+    "cx": 1966.43,
+    "cy": 948.73,
+    "bounds": {
+      "ymin": 946.96,
+      "xmin": 1965.44,
+      "xmax": 1967.39,
+      "ymax": 949.96
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 75,
+    "floor": "P3",
+    "type": "BANO",
+    "name": "SS.HH FEMENINO",
+    "cx": 1975.24,
+    "cy": 947.97,
+    "bounds": {
+      "ymin": 947.21,
+      "xmin": 1973.99,
+      "xmax": 1975.76,
+      "ymax": 949.96
+    },
+    "notes": "",
+    "door": null
+  },
+  {
+    "id": 76,
+    "floor": "P3",
+    "type": "OFICINA",
+    "name": "CONSEJO DIRECTIVO (P3)",
+    "cx": 1985.04,
+    "cy": 935.07,
+    "bounds": {
+      "ymin": 930.66,
+      "xmin": 1982.36,
+      "xmax": 1987.54,
+      "ymax": 938.36
+    },
+    "notes": "Clonado de P2; ajustar bounds",
+    "door": null
+  },
+  {
+    "id": 77,
+    "floor": "P3",
+    "type": "SALA",
+    "name": "SALA DE REUNIONES (P3)",
+    "cx": 1984.53,
+    "cy": 928.5,
+    "bounds": {
+      "ymin": 921.21,
+      "xmin": 1982.29,
+      "xmax": 1986.54,
+      "ymax": 930.36
+    },
+    "notes": "Clonado de P2; ajustar bounds",
+    "door": null
+  },
+  {
+    "id": 78,
+    "floor": "P3",
+    "type": "OFICINA",
+    "name": "DECANATO (P3)",
+    "cx": 1984.33,
+    "cy": 923.73,
+    "bounds": {
+      "ymin": 921.21,
+      "xmin": 1982.29,
+      "xmax": 1986.54,
+      "ymax": 930.36
+    },
+    "notes": "Clonado de P2; ajustar bounds",
+    "door": null
+  },
+  {
+    "id": 79,
+    "floor": "P3",
+    "type": "OFICINA",
+    "name": "MECIP (P3)",
+    "cx": 1976.03,
+    "cy": 921.82,
+    "bounds": {
+      "ymin": 919.06,
+      "xmin": 1973.99,
+      "xmax": 1977.99,
+      "ymax": 923.56
+    },
+    "notes": "Clonado de P2; ajustar bounds",
+    "door": null
+  },
+  {
+    "id": 80,
+    "floor": "P3",
+    "type": "OFICINA",
+    "name": "VICEDECANATO (P3)",
+    "cx": 1980.22,
+    "cy": 921.79,
+    "bounds": {
+      "ymin": 919.06,
+      "xmin": 1978.14,
+      "xmax": 1982.14,
+      "ymax": 923.56
+    },
+    "notes": "Clonado de P2; ajustar bounds",
+    "door": null
+  },
+  {
+    "id": 81,
+    "floor": "P3",
+    "type": "OFICINA",
+    "name": "AUDITORIA INTERNA (P3)",
+    "cx": 1968.22,
+    "cy": 929.58,
+    "bounds": {
+      "ymin": 927.36,
+      "xmin": 1965.44,
+      "xmax": 1969.61,
+      "ymax": 930.43
+    },
+    "notes": "Clonado de P2; ajustar bounds",
+    "door": null
+  },
+  {
+    "id": 82,
+    "floor": "P3",
+    "type": "OFICINA",
+    "name": "SECRETARIA GENERAL (P3)",
+    "cx": 1972.6,
+    "cy": 928.5,
+    "bounds": {
+      "ymin": 925.51,
+      "xmin": 1971.09,
+      "xmax": 1973.84,
+      "ymax": 930.43
+    },
+    "notes": "Clonado de P2; ajustar bounds",
+    "door": null
+  },
+  {
+    "id": 83,
+    "floor": "P3",
+    "type": "OFICINA",
+    "name": "UOC (P3)",
+    "cx": 1967.64,
+    "cy": 925.89,
+    "bounds": {
+      "ymin": 923.71,
+      "xmin": 1965.44,
+      "xmax": 1969.69,
+      "ymax": 927.21
+    },
+    "notes": "Clonado de P2; ajustar bounds",
+    "door": null
+  },
+  {
+    "id": 84,
+    "floor": "P3",
+    "type": "ESPERA",
+    "name": "ESTAR RECEPCIÓN (P3)",
+    "cx": 1978.16,
+    "cy": 927.89,
+    "bounds": {
+      "ymin": 923.76,
+      "xmin": 1973.99,
+      "xmax": 1982.14,
+      "ymax": 930.38
+    },
+    "notes": "Clonado de P2; ajustar bounds",
+    "door": null
+  },
+  {
+    "id": 85,
+    "floor": "P1",
+    "type": "CIRCULACION",
+    "name": "ELEVADOR",
+    "cx": 1926.74,
+    "cy": 936.98,
+    "bounds": null,
+    "door": null,
+    "notes": ""
+  },
+  {
+    "id": 86,
+    "floor": "P1",
+    "type": "HALL",
+    "name": "HALL1 P1",
+    "cx": 1937.43,
+    "cy": 928.01,
+    "bounds": {
+      "xmin": 1933.38,
+      "ymax": 930.38,
+      "xmax": 1941.48,
+      "ymin": 923.76
+    },
+    "door": null,
+    "notes": ""
+  },
+  {
+    "id": 87,
+    "floor": "P1",
+    "type": "HALL",
+    "name": "HALL2 P1",
+    "cx": 1930.94,
+    "cy": 924.07,
+    "bounds": {
+      "xmin": 1929.23,
+      "ymax": 925.21,
+      "xmax": 1933.13,
+      "ymin": 921.16
+    },
+    "door": null,
+    "notes": ""
+  },
+  {
+    "id": 88,
+    "floor": "P1",
+    "type": "HALL",
+    "name": "HALL3 P1",
+    "cx": 1937.15,
+    "cy": 942.11,
+    "bounds": {
+      "xmin": 1933.33,
+      "ymax": 945.81,
+      "xmax": 1941.43,
+      "ymin": 938.57
+    },
+    "door": null,
+    "notes": ""
+  },
+  {
+    "id": 89,
+    "floor": "PB",
+    "type": "CIRCULACION",
+    "name": "ELEVADOR",
+    "cx": 1926.74,
+    "cy": 893.33,
+    "bounds": null,
+    "door": null,
+    "notes": ""
+  },
+  {
+    "id": 90,
+    "floor": "P2",
+    "type": "CIRCULACION",
+    "name": "ELEVADOR",
+    "cx": 1967.4,
+    "cy": 893.33,
+    "bounds": null,
+    "door": null,
+    "notes": ""
+  },
+  {
+    "id": 91,
+    "floor": "P3",
+    "type": "CIRCULACION",
+    "name": "ELEVADOR",
+    "cx": 1967.4,
+    "cy": 936.98,
+    "bounds": null,
+    "door": null,
+    "notes": ""
+  },
+  {
+    "id": 92,
+    "floor": "AZ",
+    "type": "CIRCULACION",
+    "name": "ELEVADOR",
+    "cx": 2006.88,
+    "cy": 918.18,
+    "bounds": null,
+    "door": null,
+    "notes": ""
+  }
+]

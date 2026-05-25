@@ -1,0 +1,4 @@
+(load "c:/Users/moise/Documents/010_MCP_CAD/scripts/distribute_real_electrical.lsp")
+DistributeRealElectrical
+_QSAVE
+_QUIT

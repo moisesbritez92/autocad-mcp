@@ -1,0 +1,4 @@
+(load "c:/Users/moise/Documents/010_MCP_CAD/scripts/make_electrical_blocks.lsp")
+MakeElectricalBlocks
+_QUIT
+_Y

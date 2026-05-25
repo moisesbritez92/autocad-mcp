@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("AutoCAD.MCP.Plugin")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+559436a806e64424e866b8ce7a371177d187610c")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+6d1a8738fbe500a5efb479f8cf382a54632bc3f3")]
 [assembly: System.Reflection.AssemblyProductAttribute("AutoCAD.MCP.Plugin")]
 [assembly: System.Reflection.AssemblyTitleAttribute("AutoCAD.MCP.Plugin")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
