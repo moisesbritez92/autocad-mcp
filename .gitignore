@@ -11,3 +11,6 @@ outputs/
 # Auto-generated temp scripts (keep directory, ignore generated files)
 temp/*.lsp
 temp/*.scr
+*.jpg
+*.png
+*.gif
