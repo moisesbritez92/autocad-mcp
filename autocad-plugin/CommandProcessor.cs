@@ -90,7 +90,7 @@ namespace AutoCAD.MCP.Plugin
                 case "addangulardimension":     return AddAngularDimension(request.Args);
                 case "autodimensionroom":       return AutoDimensionRoom(request.Args);
                 case "createblockdefinition":   return CreateBlockDefinition(request.Args);
-                case "purgedrawing":             return PurgeDrawing();
+                case "purgedrawing":             return PurgeDrawing(request.Args);
 
                 default:
                     throw new ArgumentException($"Unknown command: {request.Command}");
@@ -107,32 +107,50 @@ namespace AutoCAD.MCP.Plugin
 
         private static double Deg2Rad(double degrees) => degrees * (Math.PI / 180.0);
 
+        /// <summary>Optional number (invariant culture). Use <see cref="Req"/> for required values.</summary>
         private static double GetDouble(Dictionary<string, object>? args, string key, double fallback = 0)
-        {
-            if (args != null && args.TryGetValue(key, out var val) && val != null)
-                return Convert.ToDouble(val);
-            return fallback;
-        }
+            => ArgReader.OptDouble(args, key, fallback);
+
+        /// <summary>Required number: throws a clear error instead of silently using 0.</summary>
+        private static double Req(Dictionary<string, object>? args, string key, params string[] aliases)
+            => ArgReader.RequireDouble(args, key, aliases);
+
+        /// <summary>Required non-empty string.</summary>
+        private static string ReqString(Dictionary<string, object>? args, string key, params string[] aliases)
+            => ArgReader.RequireString(args, key, aliases);
 
         private static string GetString(Dictionary<string, object>? args, string key, string fallback = "")
         {
             if (args != null && args.TryGetValue(key, out var val) && val != null)
-                return val.ToString() ?? fallback;
+                return Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture) ?? fallback;
             return fallback;
         }
 
         private static int GetInt(Dictionary<string, object>? args, string key, int fallback = 0)
-        {
-            if (args != null && args.TryGetValue(key, out var val) && val != null)
-                return Convert.ToInt32(val);
-            return fallback;
-        }
+            => ArgReader.Has(args, key) ? (int)Math.Round(ArgReader.ToDouble(args![key], key)) : fallback;
 
         private static bool GetBool(Dictionary<string, object>? args, string key, bool fallback = false)
         {
             if (args != null && args.TryGetValue(key, out var val) && val != null)
-                return Convert.ToBoolean(val);
+            {
+                if (val is bool b) return b;
+                var s = Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture)?.Trim().ToLowerInvariant();
+                if (s == "true" || s == "1" || s == "yes") return true;
+                if (s == "false" || s == "0" || s == "no" || s == "") return false;
+                throw new ToolArgumentException($"Argument '{key}' must be a boolean.");
+            }
             return fallback;
+        }
+
+        private static BlockTableRecord OpenModelSpace(Transaction tr, Database db, OpenMode mode = OpenMode.ForWrite)
+            => (BlockTableRecord)tr.GetObject(
+                ((BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead))[BlockTableRecord.ModelSpace], mode);
+
+        private static void EnsureLayerExists(Transaction tr, Database db, string layer)
+        {
+            if (string.IsNullOrEmpty(layer)) return;
+            var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+            if (!lt.Has(layer)) throw new ToolArgumentException($"Layer '{layer}' does not exist. Create it first with create_layer.");
         }
 
         private static JArray? GetArray(Dictionary<string, object>? args, string key)
@@ -145,15 +163,105 @@ namespace AutoCAD.MCP.Plugin
             return null;
         }
 
+        /// <summary>Reads {x, y} from a JSON point; both are required.</summary>
+        private static (double x, double y) ReadXY(JToken? token, string what)
+        {
+            if (token is not JObject p)
+                throw new ToolArgumentException($"{what} must be an object {{x, y}}.");
+            object? xv = p["x"]?.Type == JTokenType.Null ? null : p["x"]?.ToObject<object>();
+            object? yv = p["y"]?.Type == JTokenType.Null ? null : p["y"]?.ToObject<object>();
+            if (xv == null || yv == null)
+                throw new ToolArgumentException($"{what} needs both 'x' and 'y'.");
+            return (ArgReader.ToDouble(xv, $"{what}.x"), ArgReader.ToDouble(yv, $"{what}.y"));
+        }
+
         /// <summary>Find an entity by its hex handle string.</summary>
         private static ObjectId HandleToObjectId(Database db, string hexHandle)
         {
-            var handle = new Handle(Convert.ToInt64(hexHandle, 16));
-            return db.GetObjectId(false, handle, 0);
+            long value;
+            try { value = Convert.ToInt64((hexHandle ?? "").Trim(), 16); }
+            catch (Exception) { throw new ToolArgumentException($"Invalid handle '{hexHandle}' (expected a hex string such as '2A3F')."); }
+
+            ObjectId id;
+            try { id = db.GetObjectId(false, new Handle(value), 0); }
+            catch (Autodesk.AutoCAD.Runtime.Exception) { throw new ToolArgumentException($"No object with handle '{hexHandle}' in the drawing."); }
+            if (id.IsNull || id.IsErased) throw new ToolArgumentException($"Object with handle '{hexHandle}' does not exist or was erased.");
+            return id;
+        }
+
+        private static object Pt(Point3d p) => new { x = p.X, y = p.Y, z = p.Z };
+
+        /// <summary>Geometry of a dimension: definition points, text position and the text actually displayed.</summary>
+        private static void SerialiseDimension(Dimension dim, Dictionary<string, object> d, Transaction? tr)
+        {
+            d["measurement"] = dim.Measurement;
+            d["dimensionStyle"] = dim.DimensionStyleName;
+            d["textPosition"] = Pt(dim.TextPosition);
+            d["textOverride"] = dim.DimensionText ?? "";
+            d["textHeight"] = dim.Dimtxt * (dim.Dimscale > 0 ? dim.Dimscale : 1);
+            d["arrowSize"] = dim.Dimasz * (dim.Dimscale > 0 ? dim.Dimscale : 1);
+
+            switch (dim)
+            {
+                case RotatedDimension rd:
+                    d["dimensionKind"] = "rotated";
+                    d["xLine1Point"] = Pt(rd.XLine1Point); d["xLine2Point"] = Pt(rd.XLine2Point);
+                    d["dimLinePoint"] = Pt(rd.DimLinePoint);
+                    d["rotation"] = rd.Rotation * (180.0 / Math.PI);
+                    break;
+                case AlignedDimension ad:
+                    d["dimensionKind"] = "aligned";
+                    d["xLine1Point"] = Pt(ad.XLine1Point); d["xLine2Point"] = Pt(ad.XLine2Point);
+                    d["dimLinePoint"] = Pt(ad.DimLinePoint);
+                    break;
+                case Point3AngularDimension p3:
+                    d["dimensionKind"] = "angular3point";
+                    d["centerPoint"] = Pt(p3.CenterPoint);
+                    d["xLine1Point"] = Pt(p3.XLine1Point); d["xLine2Point"] = Pt(p3.XLine2Point);
+                    d["arcPoint"] = Pt(p3.ArcPoint);
+                    d["measurementDegrees"] = p3.Measurement * (180.0 / Math.PI);
+                    d["measurementDms"] = AngleMath.ToDms(p3.Measurement);
+                    break;
+                case LineAngularDimension2 la:
+                    d["dimensionKind"] = "angular2line";
+                    d["xLine1Start"] = Pt(la.XLine1Start); d["xLine1End"] = Pt(la.XLine1End);
+                    d["xLine2Start"] = Pt(la.XLine2Start); d["xLine2End"] = Pt(la.XLine2End);
+                    d["arcPoint"] = Pt(la.ArcPoint);
+                    d["measurementDegrees"] = la.Measurement * (180.0 / Math.PI);
+                    break;
+                case RadialDimension rad:
+                    d["dimensionKind"] = "radial";
+                    d["centerPoint"] = Pt(rad.Center); d["chordPoint"] = Pt(rad.ChordPoint);
+                    d["leaderLength"] = rad.LeaderLength;
+                    break;
+                case DiametricDimension dd:
+                    d["dimensionKind"] = "diametric";
+                    d["chordPoint"] = Pt(dd.ChordPoint); d["farChordPoint"] = Pt(dd.FarChordPoint);
+                    break;
+            }
+
+            // Text actually shown: read the MText inside the dimension's anonymous block.
+            if (tr != null && !dim.DimBlockId.IsNull)
+            {
+                try
+                {
+                    var blk = (BlockTableRecord)tr.GetObject(dim.DimBlockId, OpenMode.ForRead);
+                    foreach (ObjectId id in blk)
+                    {
+                        if (tr.GetObject(id, OpenMode.ForRead) is MText mt)
+                        {
+                            d["displayedText"] = mt.Text;
+                            d["textHeightActual"] = mt.TextHeight;
+                            break;
+                        }
+                    }
+                }
+                catch { /* block not generated yet; ignore */ }
+            }
         }
 
         /// <summary>Serialise essential properties of an entity to a dictionary.</summary>
-        private static Dictionary<string, object> SerialiseEntity(Entity ent)
+        private static Dictionary<string, object> SerialiseEntity(Entity ent, Transaction? tr = null)
         {
             var d = new Dictionary<string, object>
             {
@@ -208,6 +316,11 @@ namespace AutoCAD.MCP.Plugin
                     d["width"] = mt.Width;
                     d["height"] = mt.TextHeight;
                     break;
+                case Table tb: // before BlockReference (Table derives from it)
+                    d["x"] = tb.Position.X; d["y"] = tb.Position.Y;
+                    d["rows"] = tb.Rows.Count; d["columns"] = tb.Columns.Count;
+                    d["width"] = tb.Width; d["height"] = tb.Height;
+                    break;
                 case BlockReference br:
                     d["blockName"] = br.Name;
                     d["x"] = br.Position.X; d["y"] = br.Position.Y;
@@ -228,11 +341,8 @@ namespace AutoCAD.MCP.Plugin
                     d["degree"] = sp.Degree;
                     d["numControlPoints"] = sp.NumControlPoints;
                     break;
-                case RotatedDimension rd:
-                    d["measurement"] = rd.Measurement;
-                    break;
-                case AlignedDimension ad:
-                    d["measurement"] = ad.Measurement;
+                case Dimension dim:
+                    SerialiseDimension(dim, d, tr);
                     break;
             }
 
@@ -280,10 +390,10 @@ namespace AutoCAD.MCP.Plugin
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
 
-            string blockName = GetString(args, "blockName");
+            string blockName = ReqString(args, "blockName");
             string blockPath = GetString(args, "blockPath");
-            double x = GetDouble(args, "x");
-            double y = GetDouble(args, "y");
+            double x = Req(args, "x");
+            double y = Req(args, "y");
             double scale = GetDouble(args, "scale", 1.0);
             double rotation = GetDouble(args, "rotation");
 
@@ -313,6 +423,8 @@ namespace AutoCAD.MCP.Plugin
 
                 BlockTableRecord btr = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
 
+                string handle;
+                int attributeCount = 0;
                 using (BlockReference br = new BlockReference(new Point3d(x, y, 0), blockId))
                 {
                     br.ScaleFactors = new Scale3d(scale);
@@ -320,10 +432,30 @@ namespace AutoCAD.MCP.Plugin
 
                     btr.AppendEntity(br);
                     tr.AddNewlyCreatedDBObject(br, true);
+
+                    // Instantiate the block's attribute definitions; without this the inserted
+                    // reference has no attributes and get/set_block_attribute find nothing.
+                    var def = (BlockTableRecord)tr.GetObject(blockId, OpenMode.ForRead);
+                    if (def.HasAttributeDefinitions)
+                    {
+                        foreach (ObjectId entId in def)
+                        {
+                            if (tr.GetObject(entId, OpenMode.ForRead) is AttributeDefinition ad && !ad.Constant)
+                            {
+                                var ar = new AttributeReference();
+                                ar.SetAttributeFromBlock(ad, br.BlockTransform);
+                                ar.TextString = ad.TextString;
+                                br.AttributeCollection.AppendAttribute(ar);
+                                tr.AddNewlyCreatedDBObject(ar, true);
+                                attributeCount++;
+                            }
+                        }
+                    }
+                    handle = br.Handle.Value.ToString("X");
                 }
 
                 tr.Commit();
-                return new { status = "success", message = $"Block {blockName} inserted" };
+                return new { status = "success", message = $"Block {blockName} inserted", handle, attributeCount };
             }
         }
 
@@ -331,10 +463,10 @@ namespace AutoCAD.MCP.Plugin
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
 
-            double x1 = GetDouble(args, "startX");
-            double y1 = GetDouble(args, "startY");
-            double x2 = GetDouble(args, "endX");
-            double y2 = GetDouble(args, "endY");
+            double x1 = Req(args, "startX");
+            double y1 = Req(args, "startY");
+            double x2 = Req(args, "endX");
+            double y2 = Req(args, "endY");
             string layer = GetString(args, "layer");
 
             var db = ActiveDb;
@@ -419,9 +551,10 @@ namespace AutoCAD.MCP.Plugin
         private object CreateCircle(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double cx = GetDouble(args, "centerX");
-            double cy = GetDouble(args, "centerY");
-            double r  = GetDouble(args, "radius", 1.0);
+            double cx = Req(args, "centerX");
+            double cy = Req(args, "centerY");
+            double r  = Req(args, "radius");
+            if (r <= 0) throw new ToolArgumentException("radius must be > 0.");
             string layer = GetString(args, "layer");
 
             var db = ActiveDb;
@@ -445,11 +578,12 @@ namespace AutoCAD.MCP.Plugin
         private object CreateArc(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double cx = GetDouble(args, "centerX");
-            double cy = GetDouble(args, "centerY");
-            double r  = GetDouble(args, "radius", 1.0);
-            double startAngle = GetDouble(args, "startAngle");
-            double endAngle   = GetDouble(args, "endAngle", 360);
+            double cx = Req(args, "centerX");
+            double cy = Req(args, "centerY");
+            double r  = Req(args, "radius");
+            if (r <= 0) throw new ToolArgumentException("radius must be > 0.");
+            double startAngle = Req(args, "startAngle");
+            double endAngle   = Req(args, "endAngle");
             string layer = GetString(args, "layer");
 
             var db = ActiveDb;
@@ -490,10 +624,10 @@ namespace AutoCAD.MCP.Plugin
                 var pl = new Polyline();
                 for (int i = 0; i < points.Count; i++)
                 {
-                    var p = points[i] as JObject;
-                    double x = p?.Value<double>("x") ?? 0;
-                    double y = p?.Value<double>("y") ?? 0;
-                    double bulge = p?.Value<double>("bulge") ?? 0;
+                    var (x, y) = ReadXY(points[i], $"points[{i}]");
+                    var p = (JObject)points[i];
+                    double bulge = p["bulge"] != null && p["bulge"]!.Type != JTokenType.Null
+                        ? ArgReader.ToDouble(p["bulge"]!.ToObject<object>()!, $"points[{i}].bulge") : 0;
                     pl.AddVertexAt(i, new Point2d(x, y), bulge, 0, 0);
                 }
                 pl.Closed = closed;
@@ -510,10 +644,10 @@ namespace AutoCAD.MCP.Plugin
         private object CreateRectangle(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double x1 = GetDouble(args, "x1");
-            double y1 = GetDouble(args, "y1");
-            double x2 = GetDouble(args, "x2");
-            double y2 = GetDouble(args, "y2");
+            double x1 = Req(args, "x1");
+            double y1 = Req(args, "y1");
+            double x2 = Req(args, "x2");
+            double y2 = Req(args, "y2");
             string layer = GetString(args, "layer");
 
             var db = ActiveDb;
@@ -562,11 +696,7 @@ namespace AutoCAD.MCP.Plugin
                 btr.AppendEntity(hatch);
                 tr.AddNewlyCreatedDBObject(hatch, true);
 
-                hatch.SetHatchPattern(
-                    pattern.Equals("SOLID", StringComparison.OrdinalIgnoreCase) 
-                        ? HatchPatternType.PreDefined 
-                        : HatchPatternType.PreDefined,
-                    pattern);
+                hatch.SetHatchPattern(HatchPatternType.PreDefined, pattern);
                 hatch.PatternScale = scale;
                 hatch.PatternAngle = Deg2Rad(angle);
                 if (!string.IsNullOrEmpty(layer)) hatch.Layer = layer;
@@ -587,11 +717,18 @@ namespace AutoCAD.MCP.Plugin
         private object CreateEllipse(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double cx = GetDouble(args, "centerX");
-            double cy = GetDouble(args, "centerY");
-            double majorR = GetDouble(args, "majorRadius", 2.0);
-            double minorR = GetDouble(args, "minorRadius", 1.0);
+            double cx = Req(args, "centerX");
+            double cy = Req(args, "centerY");
+            double majorR = Req(args, "majorRadius");
+            double minorR = Req(args, "minorRadius");
+            if (majorR <= 0 || minorR <= 0) throw new ToolArgumentException("majorRadius and minorRadius must be > 0.");
             double rotation = GetDouble(args, "rotation");
+            if (minorR > majorR)
+            {
+                // Ellipse needs radiusRatio <= 1: the longer axis becomes the major one, turned 90°.
+                (majorR, minorR) = (minorR, majorR);
+                rotation += 90;
+            }
             string layer = GetString(args, "layer");
 
             var db = ActiveDb;
@@ -627,9 +764,10 @@ namespace AutoCAD.MCP.Plugin
                 return new { status = "error", message = "At least 2 points required" };
 
             var fitPoints = new Point3dCollection();
-            foreach (JObject p in pointsArr)
+            for (int i = 0; i < pointsArr.Count; i++)
             {
-                fitPoints.Add(new Point3d(p.Value<double>("x"), p.Value<double>("y"), 0));
+                var (px, py) = ReadXY(pointsArr[i], $"points[{i}]");
+                fitPoints.Add(new Point3d(px, py, 0));
             }
 
             var db = ActiveDb;
@@ -639,11 +777,11 @@ namespace AutoCAD.MCP.Plugin
                     ((BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead))[BlockTableRecord.ModelSpace],
                     OpenMode.ForWrite);
 
-                // If closed, duplicate first point at end to close the curve
-                if (closed && fitPoints.Count >= 2)
-                    fitPoints.Add(fitPoints[0]);
-
-                var spline = new Spline(fitPoints, 3, 0.0);
+                // Closed: a periodic spline is smooth across the seam (duplicating the first
+                // point, as before, left a kink and an open curve).
+                var spline = closed && fitPoints.Count >= 3
+                    ? new Spline(fitPoints, true, KnotParameterizationEnum.Chord, 3, 0.0)
+                    : new Spline(fitPoints, 3, 0.0);
                 if (!string.IsNullOrEmpty(layer)) spline.Layer = layer;
 
                 btr.AppendEntity(spline);
@@ -657,8 +795,8 @@ namespace AutoCAD.MCP.Plugin
         private object CreateMText(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double x = GetDouble(args, "x");
-            double y = GetDouble(args, "y");
+            double x = Req(args, "x");
+            double y = Req(args, "y");
             string text = GetString(args, "text", "");
             double height = GetDouble(args, "height", 0.25);
             double width = GetDouble(args, "width", 10);
@@ -691,8 +829,8 @@ namespace AutoCAD.MCP.Plugin
         private object CreateText(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double x = GetDouble(args, "x");
-            double y = GetDouble(args, "y");
+            double x = Req(args, "x");
+            double y = Req(args, "y");
             string text = GetString(args, "text", "");
             double height = GetDouble(args, "height", 0.25);
             double rotation = GetDouble(args, "rotation");
@@ -753,7 +891,7 @@ namespace AutoCAD.MCP.Plugin
                         !ent.Layer.Equals(layerFilter, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    results.Add(SerialiseEntity(ent));
+                    results.Add(SerialiseEntity(ent, tr));
                 }
             }
 
@@ -763,7 +901,7 @@ namespace AutoCAD.MCP.Plugin
         private object GetEntityProperties(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            string handle = GetString(args, "handle");
+            string handle = ReqString(args, "handle");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
@@ -773,17 +911,17 @@ namespace AutoCAD.MCP.Plugin
                 if (ent == null)
                     return new { status = "error", message = "Entity not found or not an entity" };
 
-                return new { status = "success", entity = SerialiseEntity(ent) };
+                return new { status = "success", entity = SerialiseEntity(ent, tr) };
             }
         }
 
         private object MeasureDistance(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double x1 = GetDouble(args, "x1");
-            double y1 = GetDouble(args, "y1");
-            double x2 = GetDouble(args, "x2");
-            double y2 = GetDouble(args, "y2");
+            double x1 = Req(args, "x1");
+            double y1 = Req(args, "y1");
+            double x2 = Req(args, "x2");
+            double y2 = Req(args, "y2");
 
             var p1 = new Point3d(x1, y1, 0);
             var p2 = new Point3d(x2, y2, 0);
@@ -794,7 +932,7 @@ namespace AutoCAD.MCP.Plugin
         private object MeasureArea(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            string handle = GetString(args, "handle");
+            string handle = ReqString(args, "handle");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
@@ -809,7 +947,11 @@ namespace AutoCAD.MCP.Plugin
                 {
                     case Polyline pl:
                         area = pl.Area;
+                        // Length of an open polyline omits the closing segment; report the
+                        // perimeter of the closed figure whose area is returned.
                         perimeter = pl.Length;
+                        if (!pl.Closed && pl.NumberOfVertices > 2)
+                            perimeter += pl.GetPoint2dAt(pl.NumberOfVertices - 1).GetDistanceTo(pl.GetPoint2dAt(0));
                         break;
                     case Circle c:
                         area = c.Area;
@@ -821,6 +963,7 @@ namespace AutoCAD.MCP.Plugin
                         break;
                     case Ellipse e:
                         area = e.Area;
+                        perimeter = e.GetDistanceAtParameter(e.EndParam) - e.GetDistanceAtParameter(e.StartParam);
                         break;
                     case Hatch h:
                         area = h.Area;
@@ -905,8 +1048,8 @@ namespace AutoCAD.MCP.Plugin
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
             var ids = ResolveHandles(args);
-            double dx = GetDouble(args, "deltaX");
-            double dy = GetDouble(args, "deltaY");
+            double dx = Req(args, "deltaX");
+            double dy = Req(args, "deltaY");
 
             var displacement = new Vector3d(dx, dy, 0);
             var matrix = Matrix3d.Displacement(displacement);
@@ -929,9 +1072,9 @@ namespace AutoCAD.MCP.Plugin
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
             var ids = ResolveHandles(args);
-            double baseX = GetDouble(args, "baseX");
-            double baseY = GetDouble(args, "baseY");
-            double angle  = GetDouble(args, "angle");
+            double baseX = Req(args, "baseX");
+            double baseY = Req(args, "baseY");
+            double angle  = Req(args, "angle");
 
             var matrix = Matrix3d.Rotation(Deg2Rad(angle), Vector3d.ZAxis, new Point3d(baseX, baseY, 0));
 
@@ -953,9 +1096,10 @@ namespace AutoCAD.MCP.Plugin
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
             var ids = ResolveHandles(args);
-            double baseX = GetDouble(args, "baseX");
-            double baseY = GetDouble(args, "baseY");
-            double factor = GetDouble(args, "factor", 1.0);
+            double baseX = Req(args, "baseX");
+            double baseY = Req(args, "baseY");
+            double factor = Req(args, "factor");
+            if (factor <= 0) throw new ToolArgumentException("factor must be > 0.");
 
             var matrix = Matrix3d.Scaling(factor, new Point3d(baseX, baseY, 0));
 
@@ -977,8 +1121,8 @@ namespace AutoCAD.MCP.Plugin
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
             var ids = ResolveHandles(args);
-            double dx = GetDouble(args, "deltaX");
-            double dy = GetDouble(args, "deltaY");
+            double dx = Req(args, "deltaX");
+            double dy = Req(args, "deltaY");
 
             var displacement = new Vector3d(dx, dy, 0);
             var matrix = Matrix3d.Displacement(displacement);
@@ -1010,10 +1154,11 @@ namespace AutoCAD.MCP.Plugin
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
             var ids = ResolveHandles(args);
-            double ax1 = GetDouble(args, "axisX1");
-            double ay1 = GetDouble(args, "axisY1");
-            double ax2 = GetDouble(args, "axisX2");
-            double ay2 = GetDouble(args, "axisY2");
+            double ax1 = Req(args, "axisX1");
+            double ay1 = Req(args, "axisY1");
+            double ax2 = Req(args, "axisX2");
+            double ay2 = Req(args, "axisY2");
+            if (Math.Abs(ax2 - ax1) < 1e-12 && Math.Abs(ay2 - ay1) < 1e-12) throw new ToolArgumentException("The mirror axis needs two different points.");
             bool eraseSource = GetBool(args, "eraseSource");
 
             var mirrorLine = new Line3d(new Point3d(ax1, ay1, 0), new Point3d(ax2, ay2, 0));
@@ -1046,8 +1191,8 @@ namespace AutoCAD.MCP.Plugin
         private object OffsetEntity(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            string handle = GetString(args, "handle");
-            double distance = GetDouble(args, "distance", 1.0);
+            string handle = ReqString(args, "handle");
+            double distance = Req(args, "distance");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
@@ -1098,11 +1243,12 @@ namespace AutoCAD.MCP.Plugin
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
             var ids = ResolveHandles(args);
-            string layerName = GetString(args, "layer");
+            string layerName = ReqString(args, "layer");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
+                EnsureLayerExists(tr, db, layerName);
                 foreach (var id in ids)
                 {
                     var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
@@ -1118,7 +1264,8 @@ namespace AutoCAD.MCP.Plugin
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
             var ids = ResolveHandles(args);
-            int colorIndex = GetInt(args, "color", 7);
+            int colorIndex = (int)Req(args, "color");
+            if (colorIndex < 0 || colorIndex > 256) throw new ToolArgumentException("color must be an ACI index 0..256 (0 = ByBlock, 256 = ByLayer).");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
@@ -1171,7 +1318,7 @@ namespace AutoCAD.MCP.Plugin
         private object ExplodeBlock(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            string handle = GetString(args, "handle");
+            string handle = ReqString(args, "handle");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
@@ -1206,7 +1353,7 @@ namespace AutoCAD.MCP.Plugin
         private object GetBlockAttributes(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            string handle = GetString(args, "handle");
+            string handle = ReqString(args, "handle");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
@@ -1230,7 +1377,7 @@ namespace AutoCAD.MCP.Plugin
         private object SetBlockAttribute(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            string handle = GetString(args, "handle");
+            string handle = ReqString(args, "handle");
             string tag = GetString(args, "tag");
             string value = GetString(args, "value");
 
@@ -1244,9 +1391,10 @@ namespace AutoCAD.MCP.Plugin
 
                 foreach (ObjectId attId in br.AttributeCollection)
                 {
-                    var attRef = (AttributeReference)tr.GetObject(attId, OpenMode.ForWrite);
+                    var attRef = (AttributeReference)tr.GetObject(attId, OpenMode.ForRead);
                     if (attRef.Tag.Equals(tag, StringComparison.OrdinalIgnoreCase))
                     {
+                        attRef.UpgradeOpen();
                         attRef.TextString = value;
                         tr.Commit();
                         return new { status = "success", message = $"Attribute '{tag}' set to '{value}'" };
@@ -1261,13 +1409,96 @@ namespace AutoCAD.MCP.Plugin
         //  DIMENSIONS
         // ═══════════════════════════════════════════════════════════════════
 
+        /// <summary>Dimension style to use: 'dimStyle' if given (must exist), else the current style.</summary>
+        private static ObjectId ResolveDimStyle(Transaction tr, Database db, Dictionary<string, object>? args)
+        {
+            string name = GetString(args, "dimStyle");
+            if (string.IsNullOrWhiteSpace(name)) return db.Dimstyle;
+            var dst = (DimStyleTable)tr.GetObject(db.DimStyleTableId, OpenMode.ForRead);
+            if (!dst.Has(name)) throw new ToolArgumentException($"Dimension style '{name}' does not exist.");
+            return dst[name];
+        }
+
+        /// <summary>
+        /// Applies optional size/format overrides to a dimension (stored as per-dimension overrides,
+        /// the style itself is not modified):
+        ///   textHeight  → DIMTXT (plus DIMGAP/DIMEXO/DIMEXE proportional to it, DIMSCALE = 1)
+        ///   arrowSize   → DIMASZ (defaults to textHeight when only textHeight is given)
+        ///   precision   → DIMDEC (DIMADEC for angular), trailing zeros kept (DIMZIN/DIMAZIN = 0)
+        ///   decimalSeparator → DIMDSEP ("," or ".")
+        ///   angleFormat → DIMAUNIT: "decimal" (0) or "dms" (1, degrees/minutes/seconds)
+        /// </summary>
+        private static void ApplyDimOverrides(Dimension dim, Dictionary<string, object>? args, bool angular)
+        {
+            double? textHeight = ArgReader.OptNullableDouble(args, "textHeight");
+            double? arrowSize = ArgReader.OptNullableDouble(args, "arrowSize");
+            string decSep = GetString(args, "decimalSeparator");
+            string angleFormat = GetString(args, "angleFormat").Trim().ToLowerInvariant();
+
+            if (textHeight.HasValue)
+            {
+                if (textHeight.Value <= 0) throw new ToolArgumentException("textHeight must be > 0.");
+                double h = textHeight.Value;
+                dim.Dimscale = 1.0;
+                dim.Dimtxt = h;
+                dim.Dimgap = h * 0.25;
+                dim.Dimexo = h * 0.25;
+                dim.Dimexe = h * 0.5;
+                if (!arrowSize.HasValue) dim.Dimasz = h;
+            }
+            if (arrowSize.HasValue)
+            {
+                if (arrowSize.Value <= 0) throw new ToolArgumentException("arrowSize must be > 0.");
+                if (!textHeight.HasValue) dim.Dimscale = 1.0;
+                dim.Dimasz = arrowSize.Value;
+            }
+
+            if (ArgReader.Has(args, "precision"))
+            {
+                int precision = GetInt(args, "precision");
+                if (precision < 0 || precision > 8) throw new ToolArgumentException("precision must be between 0 and 8.");
+                if (angular) { dim.Dimadec = precision; dim.Dimazin = 0; }
+                else { dim.Dimdec = precision; dim.Dimzin = 0; }
+            }
+
+            if (!string.IsNullOrEmpty(decSep))
+            {
+                if (decSep.Length != 1) throw new ToolArgumentException("decimalSeparator must be a single character, e.g. \",\" or \".\".");
+                dim.Dimdsep = decSep[0];
+            }
+
+            if (!string.IsNullOrEmpty(angleFormat))
+            {
+                if (!angular) throw new ToolArgumentException("angleFormat only applies to angular dimensions.");
+                dim.Dimaunit = angleFormat switch
+                {
+                    "decimal" or "decimaldegrees" => 0,
+                    "dms" or "degrees-minutes-seconds" => 1,
+                    _ => throw new ToolArgumentException("angleFormat must be 'decimal' or 'dms'.")
+                };
+                // DMS with DIMADEC < 4 hides the seconds: show whole seconds unless precision was given.
+                if (dim.Dimaunit == 1 && !ArgReader.Has(args, "precision")) { dim.Dimadec = 4; dim.Dimazin = 0; }
+            }
+        }
+
+        private static object DimResult(Dimension dim, Transaction tr, string message = "")
+        {
+            dim.RecomputeDimensionBlock(true);
+            var info = new Dictionary<string, object>();
+            SerialiseDimension(dim, info, tr);
+            info["status"] = "success";
+            info["handle"] = dim.Handle.Value.ToString("X");
+            if (!string.IsNullOrEmpty(message)) info["message"] = message;
+            return info;
+        }
+
         private object AddLinearDimension(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double x1 = GetDouble(args, "x1");
-            double y1 = GetDouble(args, "y1");
-            double x2 = GetDouble(args, "x2");
-            double y2 = GetDouble(args, "y2");
+            double x1 = Req(args, "x1");
+            double y1 = Req(args, "y1");
+            double x2 = Req(args, "x2");
+            double y2 = Req(args, "y2");
             double dimLineOffset = GetDouble(args, "offset", 1.0);
             string orientation = GetString(args, "orientation", "auto");
             string layer = GetString(args, "layer");
@@ -1275,24 +1506,23 @@ namespace AutoCAD.MCP.Plugin
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                var btr = (BlockTableRecord)tr.GetObject(
-                    ((BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead))[BlockTableRecord.ModelSpace],
-                    OpenMode.ForWrite);
+                var btr = OpenModelSpace(tr, db);
+                var styleId = ResolveDimStyle(tr, db, args);
 
                 double rotation = 0;
                 Point3d dimLinePoint;
 
-                if (orientation.Equals("V", StringComparison.OrdinalIgnoreCase) || orientation == "vertical")
+                if (orientation.Equals("V", StringComparison.OrdinalIgnoreCase) || orientation.Equals("vertical", StringComparison.OrdinalIgnoreCase))
                 {
                     rotation = Math.PI / 2;
                     dimLinePoint = new Point3d(x1 + dimLineOffset, (y1 + y2) / 2, 0);
                 }
-                else if (orientation.Equals("H", StringComparison.OrdinalIgnoreCase) || orientation == "horizontal")
+                else if (orientation.Equals("H", StringComparison.OrdinalIgnoreCase) || orientation.Equals("horizontal", StringComparison.OrdinalIgnoreCase))
                 {
                     rotation = 0;
                     dimLinePoint = new Point3d((x1 + x2) / 2, y1 + dimLineOffset, 0);
                 }
-                else // auto
+                else if (orientation.Equals("auto", StringComparison.OrdinalIgnoreCase))
                 {
                     if (Math.Abs(x2 - x1) >= Math.Abs(y2 - y1))
                     {
@@ -1305,65 +1535,70 @@ namespace AutoCAD.MCP.Plugin
                         dimLinePoint = new Point3d(Math.Max(x1, x2) + Math.Abs(dimLineOffset), (y1 + y2) / 2, 0);
                     }
                 }
+                else throw new ToolArgumentException("orientation must be 'H', 'V' or 'auto'.");
 
                 var dim = new RotatedDimension(rotation,
                     new Point3d(x1, y1, 0),
                     new Point3d(x2, y2, 0),
                     dimLinePoint,
-                    "", db.Dimstyle);
+                    "", styleId);
 
                 if (!string.IsNullOrEmpty(layer)) dim.Layer = layer;
+                ApplyDimOverrides(dim, args, angular: false);
 
                 btr.AppendEntity(dim);
                 tr.AddNewlyCreatedDBObject(dim, true);
+                var result = DimResult(dim, tr);
                 tr.Commit();
-
-                return new { status = "success", handle = dim.Handle.Value.ToString("X"), measurement = dim.Measurement };
+                return result;
             }
         }
 
         private object AddAlignedDimension(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double x1 = GetDouble(args, "x1");
-            double y1 = GetDouble(args, "y1");
-            double x2 = GetDouble(args, "x2");
-            double y2 = GetDouble(args, "y2");
+            double x1 = Req(args, "x1");
+            double y1 = Req(args, "y1");
+            double x2 = Req(args, "x2");
+            double y2 = Req(args, "y2");
+            // Sign convention: positive offset puts the dimension line on the LEFT of the
+            // direction p1→p2 (normal = (-dy, dx)); negative puts it on the right.
             double offset = GetDouble(args, "offset", 1.0);
             string layer = GetString(args, "layer");
+
+            double dx = x2 - x1, dy = y2 - y1;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1e-12) throw new ToolArgumentException("p1 and p2 must be different points.");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                var btr = (BlockTableRecord)tr.GetObject(
-                    ((BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead))[BlockTableRecord.ModelSpace],
-                    OpenMode.ForWrite);
+                var btr = OpenModelSpace(tr, db);
+                var styleId = ResolveDimStyle(tr, db, args);
 
-                // Perpendicular offset for dim line
-                double dx = x2 - x1, dy = y2 - y1;
-                double len = Math.Sqrt(dx * dx + dy * dy);
                 double nx = -dy / len * offset, ny = dx / len * offset;
                 var dimLinePoint = new Point3d((x1 + x2) / 2 + nx, (y1 + y2) / 2 + ny, 0);
 
                 var dim = new AlignedDimension(
                     new Point3d(x1, y1, 0),
                     new Point3d(x2, y2, 0),
-                    dimLinePoint, "", db.Dimstyle);
+                    dimLinePoint, "", styleId);
 
                 if (!string.IsNullOrEmpty(layer)) dim.Layer = layer;
+                ApplyDimOverrides(dim, args, angular: false);
 
                 btr.AppendEntity(dim);
                 tr.AddNewlyCreatedDBObject(dim, true);
+                var result = DimResult(dim, tr);
                 tr.Commit();
-
-                return new { status = "success", handle = dim.Handle.Value.ToString("X"), measurement = dim.Measurement };
+                return result;
             }
         }
 
         private object AddRadialDimension(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            string handle = GetString(args, "handle");
+            string handle = ReqString(args, "handle");
             double leaderLength = GetDouble(args, "leaderLength", 2.0);
             string layer = GetString(args, "layer");
 
@@ -1375,30 +1610,34 @@ namespace AutoCAD.MCP.Plugin
 
                 Point3d center;
                 double radius;
+                double angle = 0;
 
                 switch (ent)
                 {
                     case Circle c:
                         center = c.Center; radius = c.Radius; break;
                     case Arc a:
-                        center = a.Center; radius = a.Radius; break;
+                        // Put the chord point on the arc itself (angle 0 may lie outside a partial arc).
+                        center = a.Center; radius = a.Radius;
+                        angle = a.StartAngle + AngleMath.Normalize(a.EndAngle - a.StartAngle) / 2;
+                        break;
                     default:
                         return new { status = "error", message = "Entity must be a Circle or Arc" };
                 }
 
-                var btr = (BlockTableRecord)tr.GetObject(
-                    ((BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead))[BlockTableRecord.ModelSpace],
-                    OpenMode.ForWrite);
+                var btr = OpenModelSpace(tr, db);
+                var styleId = ResolveDimStyle(tr, db, args);
 
-                var chordPoint = new Point3d(center.X + radius, center.Y, 0);
-                var dim = new RadialDimension(center, chordPoint, leaderLength, "", db.Dimstyle);
+                var chordPoint = new Point3d(center.X + radius * Math.Cos(angle), center.Y + radius * Math.Sin(angle), 0);
+                var dim = new RadialDimension(center, chordPoint, leaderLength, "", styleId);
                 if (!string.IsNullOrEmpty(layer)) dim.Layer = layer;
+                ApplyDimOverrides(dim, args, angular: false);
 
                 btr.AppendEntity(dim);
                 tr.AddNewlyCreatedDBObject(dim, true);
+                var result = DimResult(dim, tr);
                 tr.Commit();
-
-                return new { status = "success", handle = dim.Handle.Value.ToString("X"), measurement = dim.Measurement };
+                return result;
             }
         }
 
@@ -1507,7 +1746,7 @@ namespace AutoCAD.MCP.Plugin
         private object UpdateText(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            string handle = GetString(args, "handle");
+            string handle = ReqString(args, "handle");
             string newText = GetString(args, "text");
 
             var db = ActiveDb;
@@ -1578,11 +1817,21 @@ namespace AutoCAD.MCP.Plugin
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                LayerTable lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForWrite);
+                LayerTable lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
                 if (!lt.Has(name))
                     return new { status = "error", message = $"Layer '{name}' not found" };
 
-                LayerTableRecord ltr = (LayerTableRecord)tr.GetObject(lt[name], OpenMode.ForWrite);
+                ObjectId layerId = lt[name];
+                if (layerId == db.Clayer)
+                    return new { status = "error", message = $"Layer '{name}' is the current layer; set another current layer first." };
+
+                // Purge filters out anything still referenced; erasing a referenced layer corrupts the drawing.
+                var check = new ObjectIdCollection { layerId };
+                db.Purge(check);
+                if (check.Count == 0)
+                    return new { status = "error", message = $"Layer '{name}' is in use (entities or block definitions reference it)." };
+
+                LayerTableRecord ltr = (LayerTableRecord)tr.GetObject(layerId, OpenMode.ForWrite);
                 ltr.Erase();
                 tr.Commit();
                 return new { status = "success", message = $"Layer '{name}' deleted" };
@@ -1691,157 +1940,272 @@ namespace AutoCAD.MCP.Plugin
             }
         }
 
+        private static JArray? GetArrayAny(Dictionary<string, object>? args, params string[] keys)
+        {
+            foreach (var k in keys)
+            {
+                var a = GetArray(args, k);
+                if (a != null && a.Count > 0) return a;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Trims a curve at its intersections with the cutting entities, done on the geometry
+        /// (no interactive TRIM command). mode "keep" (default) keeps the piece nearest the pick point;
+        /// mode "remove" deletes that piece and keeps the rest, like AutoCAD's TRIM.
+        /// </summary>
         private object TrimEntity(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            // Trim is interactive in AutoCAD - we use SendStringToExecute with handles
-            string entityHandle = GetString(args, "handle");
-            var cuttingHandlesArr = GetArray(args, "cuttingEdges");
-            if (string.IsNullOrEmpty(entityHandle))
-                return new { status = "error", message = "handle is required" };
-
-            var doc = ActiveDoc;
-            var db = ActiveDb;
-
-            // Build selection: select cutting edges first, then the entity to trim
-            string cmdStr = "._TRIM ";
-            if (cuttingHandlesArr != null && cuttingHandlesArr.Count > 0)
-            {
-                // Select cutting edges by handle
-                using (Transaction tr = db.TransactionManager.StartTransaction())
-                {
-                    foreach (var h in cuttingHandlesArr)
-                    {
-                        var oid = HandleToObjectId(db, h.ToString()!);
-                        var ent = tr.GetObject(oid, OpenMode.ForRead) as Entity;
-                        if (ent != null)
-                        {
-                            var mid = new Point3d(
-                                (ent.GeometricExtents.MinPoint.X + ent.GeometricExtents.MaxPoint.X) / 2,
-                                (ent.GeometricExtents.MinPoint.Y + ent.GeometricExtents.MaxPoint.Y) / 2, 0);
-                            // Use fence selection at midpoint
-                        }
-                    }
-                    tr.Commit();
-                }
-            }
-
-            // Fallback: use SendStringToExecute approach
-            doc.SendStringToExecute($"._TRIM  {entityHandle}\n\n", true, false, false);
-            return new { status = "success", message = "Trim command queued" };
-        }
-
-        private object ExtendEntity(Dictionary<string, object>? args)
-        {
-            if (args == null) throw new ArgumentNullException(nameof(args));
-            string entityHandle = GetString(args, "handle");
-            if (string.IsNullOrEmpty(entityHandle))
-                return new { status = "error", message = "handle is required" };
-
-            var doc = ActiveDoc;
-            doc.SendStringToExecute($"._EXTEND  {entityHandle}\n\n", true, false, false);
-            return new { status = "success", message = "Extend command queued" };
-        }
-
-        private object AddAngularDimension(Dictionary<string, object>? args)
-        {
-            if (args == null) throw new ArgumentNullException(nameof(args));
-            double cx = GetDouble(args, "centerX");
-            double cy = GetDouble(args, "centerY");
-            double x1 = GetDouble(args, "x1");
-            double y1 = GetDouble(args, "y1");
-            double x2 = GetDouble(args, "x2");
-            double y2 = GetDouble(args, "y2");
-            double offset = GetDouble(args, "offset", 1.5);
-            string? layer = GetString(args, "layer");
-
-            // Build the angular vectors
-            var center = new Point3d(cx, cy, 0);
-            var pt1 = new Point3d(x1, y1, 0);
-            var pt2 = new Point3d(x2, y2, 0);
-
-            // Compute arc point for dimension placement
-            var midAngle = (Math.Atan2(y1 - cy, x1 - cx) + Math.Atan2(y2 - cy, x2 - cx)) / 2;
-            var arcPt = new Point3d(cx + offset * Math.Cos(midAngle), cy + offset * Math.Sin(midAngle), 0);
+            string entityHandle = ReqString(args, "handle");
+            var cuttingArr = GetArrayAny(args, "cuttingHandles", "cuttingEdges")
+                ?? throw new ToolArgumentException("Missing required argument 'cuttingHandles'.");
+            var pick = new Point3d(Req(args, "pickPointX"), Req(args, "pickPointY"), 0);
+            string mode = GetString(args, "mode", "keep").Trim().ToLowerInvariant();
+            if (mode != "keep" && mode != "remove") throw new ToolArgumentException("mode must be 'keep' or 'remove'.");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                var btr = (BlockTableRecord)tr.GetObject(
-                    ((BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead))[BlockTableRecord.ModelSpace],
-                    OpenMode.ForWrite);
+                var curve = tr.GetObject(HandleToObjectId(db, entityHandle), OpenMode.ForWrite) as Curve
+                    ?? throw new ToolArgumentException("The entity to trim must be a curve (line, arc, circle, polyline, spline, ellipse).");
 
-                var dim = new Point3AngularDimension(center, pt1, pt2, arcPt, "", ObjectId.Null);
+                var pts = new Point3dCollection();
+                foreach (var h in cuttingArr)
+                {
+                    var cutId = HandleToObjectId(db, h.ToString());
+                    if (cutId == curve.ObjectId) continue;
+                    if (tr.GetObject(cutId, OpenMode.ForRead) is Entity cut)
+                        curve.IntersectWith(cut, Intersect.OnBothOperands, pts, IntPtr.Zero, IntPtr.Zero);
+                }
+
+                const double tol = 1e-8;
+                var parms = new List<double>();
+                foreach (Point3d p in pts)
+                {
+                    double prm = curve.GetParameterAtPoint(curve.GetClosestPointTo(p, false));
+                    if (!curve.Closed && (Math.Abs(prm - curve.StartParam) < tol || Math.Abs(prm - curve.EndParam) < tol)) continue;
+                    if (parms.All(q => Math.Abs(q - prm) > tol)) parms.Add(prm);
+                }
+                parms.Sort();
+                if (parms.Count == 0)
+                    return new { status = "error", message = "The cutting entities do not intersect the entity (nothing to trim)." };
+                if (curve.Closed && parms.Count < 2)
+                    return new { status = "error", message = "A closed curve needs at least two intersection points to be trimmed." };
+
+                var pieces = curve.GetSplitCurves(new DoubleCollection(parms.ToArray()));
+                int nearest = -1; double best = double.MaxValue;
+                for (int i = 0; i < pieces.Count; i++)
+                {
+                    double d = ((Curve)pieces[i]).GetClosestPointTo(pick, false).DistanceTo(pick);
+                    if (d < best) { best = d; nearest = i; }
+                }
+
+                var owner = (BlockTableRecord)tr.GetObject(curve.OwnerId, OpenMode.ForWrite);
+                var handles = new List<string>();
+                for (int i = 0; i < pieces.Count; i++)
+                {
+                    var piece = (Entity)pieces[i];
+                    bool keepIt = mode == "keep" ? i == nearest : i != nearest;
+                    if (!keepIt) { piece.Dispose(); continue; }
+                    owner.AppendEntity(piece);
+                    tr.AddNewlyCreatedDBObject(piece, true);
+                    handles.Add(piece.Handle.Value.ToString("X"));
+                }
+                curve.Erase();
+                tr.Commit();
+                return new { status = "success", message = $"Trimmed at {parms.Count} intersection(s); original erased.", mode, newHandles = handles };
+            }
+        }
+
+        /// <summary>
+        /// Extends the end of a line, arc or open polyline (straight end segment) nearest the pick point
+        /// to the closest boundary intersection beyond that end.
+        /// </summary>
+        private object ExtendEntity(Dictionary<string, object>? args)
+        {
+            if (args == null) throw new ArgumentNullException(nameof(args));
+            string entityHandle = ReqString(args, "handle");
+            var boundaryArr = GetArrayAny(args, "boundaryHandles", "boundaries")
+                ?? throw new ToolArgumentException("Missing required argument 'boundaryHandles'.");
+            var pick = new Point3d(Req(args, "pickPointX"), Req(args, "pickPointY"), 0);
+
+            var db = ActiveDb;
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                var curve = tr.GetObject(HandleToObjectId(db, entityHandle), OpenMode.ForWrite) as Curve
+                    ?? throw new ToolArgumentException("The entity to extend must be a line, arc or open polyline.");
+                if (curve.Closed) throw new ToolArgumentException("Closed curves cannot be extended.");
+
+                bool atStart = curve.StartPoint.DistanceTo(pick) < curve.EndPoint.DistanceTo(pick);
+
+                var boundaries = new List<Entity>();
+                foreach (var h in boundaryArr)
+                {
+                    var bId = HandleToObjectId(db, h.ToString());
+                    if (bId == curve.ObjectId) continue;
+                    if (tr.GetObject(bId, OpenMode.ForRead) is Entity b) boundaries.Add(b);
+                }
+                Point3dCollection Hits(Entity src)
+                {
+                    var res = new Point3dCollection();
+                    foreach (var b in boundaries) src.IntersectWith(b, Intersect.ExtendThis, res, IntPtr.Zero, IntPtr.Zero);
+                    return res;
+                }
+                const double eps = 1e-9;
+
+                switch (curve)
+                {
+                    case Line ln:
+                    {
+                        var pts = Hits(ln);
+                        var s = ln.StartPoint; var d = ln.EndPoint - s; double len2 = d.DotProduct(d);
+                        double? bestT = null;
+                        foreach (Point3d p in pts)
+                        {
+                            double t = (p - s).DotProduct(d) / len2;
+                            if (atStart ? t < -eps : t > 1 + eps)
+                                if (bestT == null || (atStart ? t > bestT : t < bestT)) bestT = t;
+                        }
+                        if (bestT == null) return NoBoundaryHit();
+                        var np = s + d * bestT.Value;
+                        if (atStart) ln.StartPoint = np; else ln.EndPoint = np;
+                        break;
+                    }
+                    case Arc arc:
+                    {
+                        var pts = Hits(arc);
+                        double gap = AngleMath.Normalize(arc.StartAngle - arc.EndAngle); // free angular span
+                        double? bestDelta = null; double bestAngle = 0;
+                        foreach (Point3d p in pts)
+                        {
+                            double th = Math.Atan2(p.Y - arc.Center.Y, p.X - arc.Center.X);
+                            double delta = atStart ? AngleMath.Normalize(arc.StartAngle - th) : AngleMath.Normalize(th - arc.EndAngle);
+                            if (delta > eps && delta < gap - eps && (bestDelta == null || delta < bestDelta))
+                            { bestDelta = delta; bestAngle = th; }
+                        }
+                        if (bestDelta == null) return NoBoundaryHit();
+                        if (atStart) arc.StartAngle = bestAngle; else arc.EndAngle = bestAngle;
+                        break;
+                    }
+                    case Polyline pl:
+                    {
+                        int n = pl.NumberOfVertices;
+                        int endIdx = atStart ? 0 : n - 1, prevIdx = atStart ? 1 : n - 2;
+                        int segIdx = atStart ? 0 : n - 2;
+                        if (Math.Abs(pl.GetBulgeAt(segIdx)) > 1e-12)
+                            throw new ToolArgumentException("Only polylines whose end segment is straight can be extended.");
+                        var a = pl.GetPoint2dAt(prevIdx); var e = pl.GetPoint2dAt(endIdx);
+                        var d = e - a; double len2 = d.DotProduct(d);
+                        // Intersect a temporary line along the end segment (extended) with the boundaries.
+                        Point3dCollection pts;
+                        using (var seg = new Line(new Point3d(a.X, a.Y, pl.Elevation), new Point3d(e.X, e.Y, pl.Elevation)))
+                            pts = Hits(seg);
+                        double? bestT = null;
+                        foreach (Point3d p in pts)
+                        {
+                            double t = (new Point2d(p.X, p.Y) - a).DotProduct(d) / len2;
+                            if (t > 1 + eps && (bestT == null || t < bestT)) bestT = t;
+                        }
+                        if (bestT == null) return NoBoundaryHit();
+                        pl.SetPointAt(endIdx, a + d * bestT.Value);
+                        break;
+                    }
+                    default:
+                        throw new ToolArgumentException($"Extending a {curve.GetType().Name} is not supported (line, arc or open polyline).");
+                }
+
+                tr.Commit();
+                return new
+                {
+                    status = "success",
+                    message = $"Extended the {(atStart ? "start" : "end")} of the entity.",
+                    handle = curve.Handle.Value.ToString("X"),
+                    startPoint = Pt(curve.StartPoint), endPoint = Pt(curve.EndPoint)
+                };
+            }
+        }
+
+        private static object NoBoundaryHit() =>
+            new { status = "error", message = "No boundary intersection found beyond the end nearest the pick point." };
+
+        /// <summary>
+        /// 3-point angular dimension. Reads centerX/centerY, pt1X/pt1Y, pt2X/pt2Y and arcX/arcY exactly
+        /// as the tool schema defines them (before, it read x1/y1/x2/y2, so the points arrived as 0
+        /// and the dimension was anchored at (0,0)). Legacy x1/y1/x2/y2/offset are still accepted.
+        /// The arc point decides WHICH angle is measured (the sector that contains it).
+        /// </summary>
+        private object AddAngularDimension(Dictionary<string, object>? args)
+        {
+            if (args == null) throw new ArgumentNullException(nameof(args));
+            var a = AngleMath.ResolveAngularArgs(args);
+            string layer = GetString(args, "layer");
+
+            var center = new Point3d(a.CenterX, a.CenterY, 0);
+            var pt1 = new Point3d(a.X1, a.Y1, 0);
+            var pt2 = new Point3d(a.X2, a.Y2, 0);
+            var arcPt = new Point3d(a.ArcX, a.ArcY, 0);
+
+            var db = ActiveDb;
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                var btr = OpenModelSpace(tr, db);
+                var styleId = ResolveDimStyle(tr, db, args);
+
+                var dim = new Point3AngularDimension(center, pt1, pt2, arcPt, "", styleId);
                 if (!string.IsNullOrEmpty(layer)) dim.Layer = layer;
+                ApplyDimOverrides(dim, args, angular: true);
 
                 btr.AppendEntity(dim);
                 tr.AddNewlyCreatedDBObject(dim, true);
+                var result = (Dictionary<string, object>)DimResult(dim, tr);
+                result["arcPointSource"] = a.ArcFromOffset ? "bisector(offset)" : "arcX/arcY";
                 tr.Commit();
-
-                return new { status = "success", handle = dim.Handle.Value.ToString("X") };
+                return result;
             }
         }
 
         private object AutoDimensionRoom(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            // Room bounding box coordinates
-            double x1 = GetDouble(args, "x1");
-            double y1 = GetDouble(args, "y1");
-            double x2 = GetDouble(args, "x2");
-            double y2 = GetDouble(args, "y2");
+            // Schema uses minX/minY/maxX/maxY; x1/y1/x2/y2 accepted for older clients.
+            double ax = Req(args, "minX", "x1");
+            double ay = Req(args, "minY", "y1");
+            double bx = Req(args, "maxX", "x2");
+            double by = Req(args, "maxY", "y2");
+            double x1 = Math.Min(ax, bx), x2 = Math.Max(ax, bx);
+            double y1 = Math.Min(ay, by), y2 = Math.Max(ay, by);
+            if (x2 - x1 < 1e-9 || y2 - y1 < 1e-9) throw new ToolArgumentException("The room box must have non-zero width and height.");
             double offset = GetDouble(args, "offset", 1.0);
-            string? layer = GetString(args, "layer", "DIMENSIONS");
+            string layer = GetString(args, "layer");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                var btr = (BlockTableRecord)tr.GetObject(
-                    ((BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead))[BlockTableRecord.ModelSpace],
-                    OpenMode.ForWrite);
-
+                var btr = OpenModelSpace(tr, db);
+                var styleId = ResolveDimStyle(tr, db, args);
                 var handles = new List<string>();
 
-                // Bottom (horizontal)
-                var dimBottom = new AlignedDimension(
-                    new Point3d(x1, y1, 0), new Point3d(x2, y1, 0),
-                    new Point3d((x1 + x2) / 2, y1 - offset, 0), "", ObjectId.Null);
-                if (!string.IsNullOrEmpty(layer)) dimBottom.Layer = layer;
-                btr.AppendEntity(dimBottom);
-                tr.AddNewlyCreatedDBObject(dimBottom, true);
-                handles.Add(dimBottom.Handle.Value.ToString("X"));
+                void Add(Point3d p1, Point3d p2, Point3d dimLine)
+                {
+                    var dim = new AlignedDimension(p1, p2, dimLine, "", styleId);
+                    if (!string.IsNullOrEmpty(layer)) dim.Layer = layer;
+                    ApplyDimOverrides(dim, args, angular: false);
+                    btr.AppendEntity(dim);
+                    tr.AddNewlyCreatedDBObject(dim, true);
+                    handles.Add(dim.Handle.Value.ToString("X"));
+                }
 
-                // Top (horizontal)
-                var dimTop = new AlignedDimension(
-                    new Point3d(x1, y2, 0), new Point3d(x2, y2, 0),
-                    new Point3d((x1 + x2) / 2, y2 + offset, 0), "", ObjectId.Null);
-                if (!string.IsNullOrEmpty(layer)) dimTop.Layer = layer;
-                btr.AppendEntity(dimTop);
-                tr.AddNewlyCreatedDBObject(dimTop, true);
-                handles.Add(dimTop.Handle.Value.ToString("X"));
-
-                // Left (vertical)
-                var dimLeft = new AlignedDimension(
-                    new Point3d(x1, y1, 0), new Point3d(x1, y2, 0),
-                    new Point3d(x1 - offset, (y1 + y2) / 2, 0), "", ObjectId.Null);
-                if (!string.IsNullOrEmpty(layer)) dimLeft.Layer = layer;
-                btr.AppendEntity(dimLeft);
-                tr.AddNewlyCreatedDBObject(dimLeft, true);
-                handles.Add(dimLeft.Handle.Value.ToString("X"));
-
-                // Right (vertical)
-                var dimRight = new AlignedDimension(
-                    new Point3d(x2, y1, 0), new Point3d(x2, y2, 0),
-                    new Point3d(x2 + offset, (y1 + y2) / 2, 0), "", ObjectId.Null);
-                if (!string.IsNullOrEmpty(layer)) dimRight.Layer = layer;
-                btr.AppendEntity(dimRight);
-                tr.AddNewlyCreatedDBObject(dimRight, true);
-                handles.Add(dimRight.Handle.Value.ToString("X"));
+                Add(new Point3d(x1, y1, 0), new Point3d(x2, y1, 0), new Point3d((x1 + x2) / 2, y1 - offset, 0)); // bottom
+                Add(new Point3d(x1, y2, 0), new Point3d(x2, y2, 0), new Point3d((x1 + x2) / 2, y2 + offset, 0)); // top
+                Add(new Point3d(x1, y1, 0), new Point3d(x1, y2, 0), new Point3d(x1 - offset, (y1 + y2) / 2, 0)); // left
+                Add(new Point3d(x2, y1, 0), new Point3d(x2, y2, 0), new Point3d(x2 + offset, (y1 + y2) / 2, 0)); // right
 
                 tr.Commit();
 
-                double width = Math.Abs(x2 - x1);
-                double height = Math.Abs(y2 - y1);
+                double width = x2 - x1;
+                double height = y2 - y1;
                 return new
                 {
                     status = "success",
@@ -1854,116 +2218,95 @@ namespace AutoCAD.MCP.Plugin
         private object CreateBlockDefinition(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            string blockName = GetString(args, "name");
-            var handlesArr = GetArray(args, "handles");
-            double baseX = GetDouble(args, "baseX", 0);
-            double baseY = GetDouble(args, "baseY", 0);
-
-            if (string.IsNullOrEmpty(blockName))
-                return new { status = "error", message = "Block name is required" };
-            if (handlesArr == null || handlesArr.Count == 0)
-                return new { status = "error", message = "handles array is required" };
+            string blockName = ReqString(args, "name");
+            // Schema uses entityHandles; 'handles' accepted for older clients.
+            var handlesArr = GetArrayAny(args, "entityHandles", "handles")
+                ?? throw new ToolArgumentException("Missing required argument 'entityHandles'.");
+            double baseX = Req(args, "baseX");
+            double baseY = Req(args, "baseY");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForWrite);
-
+                var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
                 if (bt.Has(blockName))
                     return new { status = "error", message = $"Block '{blockName}' already exists" };
 
-                // Create new BTR
-                var newBtr = new BlockTableRecord { Name = blockName, Origin = new Point3d(baseX, baseY, 0) };
+                var ids = new ObjectIdCollection();
+                foreach (var h in handlesArr) ids.Add(HandleToObjectId(db, h.ToString()));
+
+                bt.UpgradeOpen();
+                // Origin stays at (0,0); entities are moved by -base so that the base point maps to the
+                // insertion point. (Before, it ALSO set Origin = base, shifting inserts by -base twice.)
+                var newBtr = new BlockTableRecord { Name = blockName, Origin = Point3d.Origin };
                 bt.Add(newBtr);
                 tr.AddNewlyCreatedDBObject(newBtr, true);
 
-                // Clone entities into block definition
-                var modelSpace = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+                // Deep clone keeps attributes, nested references and extension data.
+                var mapping = new IdMapping();
+                db.DeepCloneObjects(ids, newBtr.ObjectId, mapping, false);
+                var toBase = Matrix3d.Displacement(new Vector3d(-baseX, -baseY, 0));
                 int cloned = 0;
-                foreach (var h in handlesArr)
+                foreach (IdPair pair in mapping)
                 {
-                    var oid = HandleToObjectId(db, h.ToString()!);
-                    var ent = tr.GetObject(oid, OpenMode.ForWrite) as Entity;
-                    if (ent != null)
+                    if (!pair.IsPrimary || !pair.IsCloned) continue;
+                    if (tr.GetObject(pair.Value, OpenMode.ForWrite) is Entity clone)
                     {
-                        var clone = ent.Clone() as Entity;
-                        if (clone != null)
-                        {
-                            // Translate to base point
-                            clone.TransformBy(Matrix3d.Displacement(new Vector3d(-baseX, -baseY, 0)));
-                            newBtr.AppendEntity(clone);
-                            tr.AddNewlyCreatedDBObject(clone, true);
-                            cloned++;
-                        }
+                        clone.TransformBy(toBase);
+                        cloned++;
                     }
                 }
 
                 tr.Commit();
-                return new { status = "success", blockName, entitiesCloned = cloned };
+                return new { status = "success", blockName, entitiesCloned = cloned, basePoint = new { x = baseX, y = baseY } };
             }
         }
 
-        private object PurgeDrawing()
+        private object PurgeDrawing(Dictionary<string, object>? args)
         {
             var db = ActiveDb;
+            int passes = Math.Max(1, Math.Min(10, GetInt(args, "passes", 3)));
             int totalPurged = 0;
+            var failed = new List<string>();
 
-            // Purge iteratively until nothing more can be purged
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                for (int pass = 0; pass < 5; pass++)
+                for (int pass = 0; pass < passes; pass++)
                 {
                     var ids = new ObjectIdCollection();
-
-                    // Collect purgeable items from block table
-                    var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-                    foreach (ObjectId id in bt)
+                    void Collect(ObjectId tableId)
                     {
-                        if (!id.IsErased) ids.Add(id);
+                        foreach (ObjectId id in (SymbolTable)tr.GetObject(tableId, OpenMode.ForRead))
+                            if (!id.IsErased) ids.Add(id);
                     }
-
-                    // Collect from layer table
-                    var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
-                    foreach (ObjectId id in lt)
-                    {
-                        if (!id.IsErased) ids.Add(id);
-                    }
-
-                    // Collect from linetype table
-                    var ltt = (LinetypeTable)tr.GetObject(db.LinetypeTableId, OpenMode.ForRead);
-                    foreach (ObjectId id in ltt)
-                    {
-                        if (!id.IsErased) ids.Add(id);
-                    }
-
-                    // Collect from text style table
-                    var tst = (TextStyleTable)tr.GetObject(db.TextStyleTableId, OpenMode.ForRead);
-                    foreach (ObjectId id in tst)
-                    {
-                        if (!id.IsErased) ids.Add(id);
-                    }
-
-                    // Collect from dim style table
-                    var dst = (DimStyleTable)tr.GetObject(db.DimStyleTableId, OpenMode.ForRead);
-                    foreach (ObjectId id in dst)
-                    {
-                        if (!id.IsErased) ids.Add(id);
-                    }
+                    Collect(db.BlockTableId);
+                    Collect(db.LayerTableId);
+                    Collect(db.LinetypeTableId);
+                    Collect(db.TextStyleTableId);
+                    Collect(db.DimStyleTableId);
 
                     db.Purge(ids);
                     if (ids.Count == 0) break;
 
+                    int purgedThisPass = 0;
                     foreach (ObjectId id in ids)
                     {
-                        var obj = tr.GetObject(id, OpenMode.ForWrite);
-                        obj.Erase();
-                        totalPurged++;
+                        try
+                        {
+                            tr.GetObject(id, OpenMode.ForWrite).Erase();
+                            totalPurged++; purgedThisPass++;
+                        }
+                        catch (Autodesk.AutoCAD.Runtime.Exception ex)
+                        {
+                            failed.Add($"{id.ObjectClass.DxfName}: {ex.ErrorStatus}");
+                        }
                     }
+                    if (purgedThisPass == 0) break;
                 }
                 tr.Commit();
             }
 
-            return new { status = "success", purgedItems = totalPurged };
+            return new { status = "success", purgedItems = totalPurged, failed };
         }
     }
 }

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests for the AutoCAD-free helpers in autocad-plugin/PluginMath.cs.
+       Run with "dotnet run" on this project; AutoCAD is not needed. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\autocad-plugin\PluginMath.cs" Link="PluginMath.cs" />
+  </ItemGroup>
+
+</Project>

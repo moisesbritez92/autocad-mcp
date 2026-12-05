@@ -277,6 +277,15 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
   };
 });
 
+// Optional formatting shared by the dimension tools (applied as per-dimension overrides).
+const DIM_FORMAT_PROPS = {
+  dimStyle: { type: "string", description: "Existing dimension style name (default: current style)" },
+  textHeight: { type: "number", description: "Text height in drawing units (e.g. 0.25 for metres). Also scales gaps/extension offsets; arrows default to the same size" },
+  arrowSize: { type: "number", description: "Arrowhead size in drawing units" },
+  precision: { type: "number", description: "Decimal places (0-8). Trailing zeros are kept, e.g. 76,00" },
+  decimalSeparator: { type: "string", description: "Decimal separator: \",\" or \".\"" },
+} as const;
+
 // Handler for listing tools
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
@@ -510,7 +519,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "get_entity_properties",
-        description: "Gets detailed properties of an entity by its hex handle.",
+        description: "Gets detailed properties of an entity by its hex handle. For dimensions it also returns the definition points (xLine1Point, xLine2Point, dimLinePoint / centerPoint, arcPoint), textPosition, the displayed text, text height and arrow size.",
         inputSchema: {
           type: "object",
           properties: {
@@ -730,7 +739,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             x2: { type: "number" }, y2: { type: "number" },
             offset: { type: "number", description: "Distance from measured line to dim line (default 1.0)" },
             orientation: { type: "string", enum: ["H", "V", "auto"], description: "Horizontal, Vertical, or auto-detect" },
-            layer: { type: "string" }
+            layer: { type: "string" },
+            ...DIM_FORMAT_PROPS
           },
           required: ["x1", "y1", "x2", "y2"]
         }
@@ -743,8 +753,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           properties: {
             x1: { type: "number" }, y1: { type: "number" },
             x2: { type: "number" }, y2: { type: "number" },
-            offset: { type: "number", description: "Perpendicular offset for dim line" },
-            layer: { type: "string" }
+            offset: { type: "number", description: "Perpendicular distance from p1→p2 to the dimension line (default 1.0). POSITIVE = to the LEFT of the direction p1→p2, negative = to the right. For a polygon listed counter-clockwise, a positive offset places dimensions inside; use a negative one to place them outside." },
+            layer: { type: "string" },
+            ...DIM_FORMAT_PROPS
           },
           required: ["x1", "y1", "x2", "y2"]
         }
@@ -757,7 +768,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           properties: {
             handle: { type: "string", description: "Hex handle of Circle or Arc entity" },
             leaderLength: { type: "number", description: "Length of the leader line (default 2.0)" },
-            layer: { type: "string" }
+            layer: { type: "string" },
+            ...DIM_FORMAT_PROPS
           },
           required: ["handle"]
         }
@@ -951,21 +963,22 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "trim_entity",
-        description: "Trims an entity at cutting edges defined by other entities.",
+        description: "Trims a curve (line, arc, circle, polyline, spline, ellipse) at its intersections with the cutting entities. The original is replaced by the resulting piece(s); returns their handles.",
         inputSchema: {
           type: "object",
           properties: {
             handle: { type: "string", description: "Hex handle of the entity to trim" },
             cuttingHandles: { type: "array", items: { type: "string" }, description: "Hex handles of cutting boundary entities" },
-            pickPointX: { type: "number", description: "X of the pick point (side to keep)" },
-            pickPointY: { type: "number", description: "Y of the pick point (side to keep)" }
+            pickPointX: { type: "number", description: "X of the pick point (selects the piece nearest to it)" },
+            pickPointY: { type: "number", description: "Y of the pick point" },
+            mode: { type: "string", enum: ["keep", "remove"], description: "keep (default): keep only the piece nearest the pick point; remove: delete that piece and keep the rest (AutoCAD TRIM behaviour)" }
           },
           required: ["handle", "cuttingHandles", "pickPointX", "pickPointY"]
         }
       },
       {
         name: "extend_entity",
-        description: "Extends an entity to meet boundary entities.",
+        description: "Extends the end of a line, arc or open polyline (straight end segment) nearest the pick point to the closest boundary intersection.",
         inputSchema: {
           type: "object",
           properties: {
@@ -981,16 +994,18 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       // ── Dimensions (Phase 2) ────────────────────────────────────────
       {
         name: "add_angular_dimension",
-        description: "Adds an angular dimension between two lines, measured at a center point.",
+        description: "Adds a 3-point angular dimension: vertex (center) and one point on each side. The arc point selects WHICH angle is measured (the sector that contains it) and where the arc is drawn — e.g. a point inside a polygon gives the interior angle. Returns the measured angle in degrees and D°M'S\".",
         inputSchema: {
           type: "object",
           properties: {
-            centerX: { type: "number" }, centerY: { type: "number" },
-            pt1X: { type: "number" }, pt1Y: { type: "number" },
-            pt2X: { type: "number" }, pt2Y: { type: "number" },
-            arcX: { type: "number", description: "Arc point X (where the dimension arc appears)" },
+            centerX: { type: "number", description: "Vertex X" }, centerY: { type: "number", description: "Vertex Y" },
+            pt1X: { type: "number", description: "Point on the first side X" }, pt1Y: { type: "number" },
+            pt2X: { type: "number", description: "Point on the second side X" }, pt2Y: { type: "number" },
+            arcX: { type: "number", description: "Arc point X (where the dimension arc appears; its distance to the vertex is the arc radius)" },
             arcY: { type: "number", description: "Arc point Y" },
-            layer: { type: "string" }
+            angleFormat: { type: "string", enum: ["decimal", "dms"], description: "decimal degrees or degrees/minutes/seconds (dms shows whole seconds unless precision is given)" },
+            layer: { type: "string" },
+            ...DIM_FORMAT_PROPS
           },
           required: ["centerX", "centerY", "pt1X", "pt1Y", "pt2X", "pt2Y", "arcX", "arcY"]
         }
@@ -1004,7 +1019,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             minX: { type: "number" }, minY: { type: "number" },
             maxX: { type: "number" }, maxY: { type: "number" },
             offset: { type: "number", description: "Offset for dim lines from walls (default 1.0)" },
-            layer: { type: "string" }
+            layer: { type: "string" },
+            ...DIM_FORMAT_PROPS
           },
           required: ["minX", "minY", "maxX", "maxY"]
         }
@@ -1013,7 +1029,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       // ── Block Management (Phase 2) ──────────────────────────────────
       {
         name: "create_block_definition",
-        description: "Creates a new block definition from existing entities in the drawing.",
+        description: "Creates a new block definition from existing entities (copied, the originals stay). The base point becomes the block's insertion point.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1131,7 +1147,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   // ── Helper: forward a command to the AutoCAD Plugin ──────────
   const pluginForward = async (command: string, cmdArgs?: Record<string, any>) => {
     const result = await sendAutoCADCommand(command, cmdArgs);
-    return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    return {
+      content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+      ...(result?.status === "error" ? { isError: true } : {}),
+    };
   };
 
   // ── Batch processing / headless tools ────────────────────────
