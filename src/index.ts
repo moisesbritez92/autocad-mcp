@@ -564,7 +564,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "get_drawing_extents",
-        description: "Returns the bounding box of all entities in the drawing (min/max coordinates and dimensions).",
+        description: "Returns the bounding box of the model-space entities, computed entity by entity (always current, no ZOOM/REGEN needed). Returns empty=true when there are no entities.",
         inputSchema: { type: "object", properties: {} }
       },
 

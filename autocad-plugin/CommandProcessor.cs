@@ -1012,22 +1012,50 @@ namespace AutoCAD.MCP.Plugin
             return new { status = "success", count, byType };
         }
 
-        private object GetDrawingExtents()
+        /// <summary>
+        /// Bounding box of model space computed from each entity's GeometricExtents.
+        /// db.Extmin/Extmax are only refreshed on regen, so after erasing entities they were stale.
+        /// Infinite entities (Ray, Xline) and entities whose extents throw are skipped.
+        /// </summary>
+        private static ExtentsAccumulator ComputeModelSpaceExtents(Database db)
         {
-            var db = ActiveDb;
+            var acc = new ExtentsAccumulator();
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                var ext = db.Extmin;
-                var ext2 = db.Extmax;
-                return new
+                var ms = OpenModelSpace(tr, db, OpenMode.ForRead);
+                foreach (ObjectId id in ms)
                 {
-                    status = "success",
-                    minX = ext.X, minY = ext.Y,
-                    maxX = ext2.X, maxY = ext2.Y,
-                    width = ext2.X - ext.X,
-                    height = ext2.Y - ext.Y
-                };
+                    if (id.IsErased) continue;
+                    if (tr.GetObject(id, OpenMode.ForRead) is not Entity ent) continue;
+                    if (ent is Ray || ent is Xline || !ent.Visible) continue;
+                    acc.TryAdd(() =>
+                    {
+                        var e = ent.GeometricExtents;
+                        return (e.MinPoint.X, e.MinPoint.Y, e.MaxPoint.X, e.MaxPoint.Y);
+                    });
+                }
+                tr.Commit();
             }
+            return acc;
+        }
+
+        private object GetDrawingExtents()
+        {
+            var acc = ComputeModelSpaceExtents(ActiveDb);
+            if (!acc.HasValue)
+                return new { status = "success", empty = true, message = "Model space has no entities with extents.", skipped = acc.Skipped };
+
+            return new
+            {
+                status = "success",
+                empty = false,
+                minX = acc.MinX, minY = acc.MinY,
+                maxX = acc.MaxX, maxY = acc.MaxY,
+                width = acc.MaxX - acc.MinX,
+                height = acc.MaxY - acc.MinY,
+                entityCount = acc.Included,
+                skipped = acc.Skipped
+            };
         }
 
         // ═══════════════════════════════════════════════════════════════════
