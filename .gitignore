@@ -17,3 +17,4 @@ temp/*.scr
 # .NET test project build output
 tests/**/bin/
 tests/**/obj/
+prompt.md
