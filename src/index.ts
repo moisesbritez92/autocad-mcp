@@ -13,6 +13,7 @@ import {
 import { spawn } from "child_process";
 import path from "path";
 import fs from "fs/promises";
+import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { sendAutoCADCommand } from "./autocadClient.js";
 import { resolveHouseSpec } from "./nlpParser.js";
@@ -34,17 +35,22 @@ import {
   type ConsoleRunResult,
 } from "./accoreconsole.js";
 
-// Load environment variables
+// Repository root (dist/index.js → ..). Resources default to it, not to the client's cwd:
+// MCP clients launch the server from their own project folder.
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// Load environment variables (.env in the cwd, then the repo's .env)
 dotenv.config();
+dotenv.config({ path: path.join(REPO_ROOT, ".env") });
 
 // Configuration
 // AUTOCAD_CONSOLE_PATH comes from ./accoreconsole.ts (env var or the AutoCAD 2026 default).
-const SCRIPTS_DIR = process.env.AUTOCAD_SCRIPTS_DIR || path.join(process.cwd(), "scripts");
-const BLOCKS_DIR = process.env.AUTOCAD_BLOCKS_DIR || path.join(process.cwd(), "blocks");
+const SCRIPTS_DIR = process.env.AUTOCAD_SCRIPTS_DIR || path.join(REPO_ROOT, "scripts");
+const BLOCKS_DIR = process.env.AUTOCAD_BLOCKS_DIR || path.join(REPO_ROOT, "blocks");
 // Generated .scr/.lsp files go to the OS temp folder, never to the client's working directory.
 const TEMP_DIR = getTempDir();
-const OUTPUTS_DIR = process.env.AUTOCAD_OUTPUTS_DIR || path.join(process.cwd(), "outputs");
-const SEMANTIC_SCRIPT = process.env.SEMANTIC_EXTRACT_SCRIPT || path.join(process.cwd(), "scripts", "semantic_extract.py");
+const OUTPUTS_DIR = process.env.AUTOCAD_OUTPUTS_DIR || path.join(REPO_ROOT, "outputs");
+const SEMANTIC_SCRIPT = process.env.SEMANTIC_EXTRACT_SCRIPT || path.join(REPO_ROOT, "scripts", "semantic_extract.py");
 const HOUSE_PROMPT_NAME = "house_generator";
 const EXPORT_TIMEOUT_MS = Number(process.env.AUTOCAD_EXPORT_TIMEOUT_MS) || 120_000;
 
@@ -1260,7 +1266,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (name === "validate_drawing") {
     const contextJsonPath = String(args.contextJsonPath);
     try {
-      const result = await validateDrawing(contextJsonPath, process.cwd());
+      const result = await validateDrawing(contextJsonPath, REPO_ROOT);
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     } catch (error: any) {
       return { content: [{ type: "text", text: `Validation failed: ${error.message}` }], isError: true };
@@ -1282,7 +1288,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (name === "compute_metrics") {
     const contextJsonPath = String(args.contextJsonPath);
     try {
-      const enriched = await runSemanticPipeline(contextJsonPath, process.cwd());
+      const enriched = await runSemanticPipeline(contextJsonPath, REPO_ROOT);
       const result = extractValidation(enriched);
       return { content: [{ type: "text", text: JSON.stringify(result.metrics, null, 2) }] };
     } catch (error: any) {
@@ -1533,8 +1539,8 @@ async function handleGenerateHousePlan(args: Record<string, unknown>) {
   // 6. Choose a blank/template DWG to open as base
   //    Prefer an existing blank DWG; fall back to reuse pruebas.dwg (available in repo)
   const baseDwgCandidates = [
-    path.join(process.cwd(), "pruebas.dwg"),
-    path.join(process.cwd(), "outputs", "casa_8x10.dwg"),
+    path.join(REPO_ROOT, "pruebas.dwg"),
+    path.join(REPO_ROOT, "outputs", "casa_8x10.dwg"),
   ];
   let baseDwg = "";
   for (const candidate of baseDwgCandidates) {
@@ -1603,7 +1609,7 @@ async function handleGenerateHousePlan(args: Record<string, unknown>) {
 
       if (semanticScriptExists && contextExists) {
         await new Promise<void>((resolve) => {
-          const py = spawn("python", [SEMANTIC_SCRIPT], { cwd: process.cwd() });
+          const py = spawn("python", [SEMANTIC_SCRIPT], { cwd: REPO_ROOT });
           py.on("close", () => resolve());
           py.on("error", () => resolve());
         });
