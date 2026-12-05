@@ -31,19 +31,44 @@ npm install
 npm run build
 ```
 
-### 2. Build the AutoCAD Plugin
-```bash
-cd autocad-plugin
-dotnet build -c Release
-```
-Output: `autocad-plugin/bin/Release/net8.0-windows/AutoCAD.MCP.Plugin.dll`
+### 2. Install the AutoCAD Plugin
+Recommended installer (builds the plugin, creates an AutoCAD autoload bundle, and ensures `MCP_AUTOCAD_TOKEN` exists):
 
-### 3. Load Plugin into AutoCAD
+```powershell
+pwsh -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1
+```
+
+Default bundle path:
+
+```text
+%APPDATA%\Autodesk\ApplicationPlugins\AutoCAD.MCP.Plugin.bundle
+```
+
+Then restart AutoCAD 2026 and run:
+
+```text
+MCP_STATUS
+```
+
+Expected response:
+
+```text
+[MCP] Plugin is loaded and running.
+```
+
+Manual fallback, if AutoCAD autoload is disabled:
+
 1. Open AutoCAD 2026.
-2. Type `NETLOAD` command.
-3. Select `AutoCAD.MCP.Plugin.dll` from step 2.
-4. Set env var: `setx MCP_AUTOCAD_TOKEN "default-secret-token"` (restart AutoCAD after).
-5. Wait for: `[MCP] Server listening on http://localhost:12345/`.
+2. Type `NETLOAD`.
+3. Select:
+
+```text
+%APPDATA%\Autodesk\ApplicationPlugins\AutoCAD.MCP.Plugin.bundle\Contents\Windows\AutoCAD.MCP.Plugin.dll
+```
+
+(Not `autocad-plugin\bin\Release\…`: that copy is versioned and may be outdated. .NET cannot unload a loaded plugin, so restart AutoCAD before loading a new build.)
+
+4. Wait for: `[MCP] Server listening on http://localhost:12345/`.
 
 ## Usage
 
