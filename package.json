@@ -10,7 +10,8 @@
     "dev": "ts-node src/index.ts",
     "lint": "eslint src/**/*.ts",
     "test": "npm run build && node --test \"dist/tests/*.test.js\"",
-    "test:plugin": "dotnet run --project tests/plugin-math"
+    "test:plugin": "dotnet run --project tests/plugin-math",
+    "test:live": "node tests/live/plugin-live.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.1",

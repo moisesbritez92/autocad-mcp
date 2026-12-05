@@ -172,6 +172,7 @@ MCP_AUTOCAD_TOKEN="default-secret-token"
 AUTOCAD_PLUGIN_TIMEOUT_MS=30000      # per plugin request (default 30 s)
 AUTOCAD_TEMP_DIR="C:\Temp\autocad-mcp" # generated .scr/.lsp (default: %TEMP%\autocad-mcp)
 AUTOCAD_EXPORT_TIMEOUT_MS=120000     # per accoreconsole export
+MCP_AUTOCAD_BUSY_WAIT_MS=20000       # plugin side: how long a request waits for an active AutoCAD command
 ```
 
 ## Dimensions in metre drawings
@@ -203,4 +204,5 @@ Missing required parameters now return an error (HTTP 400 from the plugin) inste
 npm test                      # TS unit tests (no AutoCAD)
 $env:AUTOCAD_IT=1; npm test   # + real exports with accoreconsole
 npm run test:plugin           # plugin math (angular mapping, extents) without AutoCAD
+npm run test:live -- <open.dwg> <outDir>   # prompt.md UTM case against AutoCAD + plugin (erases model space!)
 ```

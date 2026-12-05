@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import os from "os";
 import path from "path";
 import fs from "fs/promises";
-import { buildModelPlotScript, buildDxfScript, joinScript, getTempDir, pickRasterMedia, rasterPlotterFor, findScriptProblems, decodeAutoCADOutput, scrPath, spawnConsole, runScriptOnCopy, fileSize, AUTOCAD_CONSOLE_PATH, } from "../accoreconsole.js";
+import { buildModelPlotScript, buildDxfScript, joinScript, getTempDir, pickRasterMedia, rasterPlotterFor, findScriptProblems, decodeAutoCADOutput, scrPath, spawnConsole, runScriptOnCopy, fileSize, AUTOCAD_CONSOLE_PATH, consoleEnv, } from "../accoreconsole.js";
 import { getPluginTimeoutMs } from "../autocadClient.js";
 const lines = (s) => s.replace(/\r\n$/, "").split("\r\n");
 test("PDF -PLOT script matches the Model-space prompt sequence", () => {
@@ -65,6 +65,15 @@ test("temp dir defaults to the OS temp folder, not the client's cwd", () => {
     assert.equal(getTempDir({}), path.join(os.tmpdir(), "autocad-mcp"));
     assert.notEqual(path.dirname(getTempDir({})), process.cwd());
     assert.equal(getTempDir({ AUTOCAD_TEMP_DIR: "D:\\custom" }), "D:\\custom");
+});
+test("accoreconsole always gets TMP and TEMP (MCP clients do not pass TMP)", () => {
+    // Same whitelist the MCP SDK uses on Windows: TEMP but no TMP.
+    const env = consoleEnv({ TEMP: "C:\\Users\\x\\AppData\\Local\\Temp", PATH: "C:\\Windows" });
+    assert.equal(env.TMP, "C:\\Users\\x\\AppData\\Local\\Temp");
+    assert.equal(env.TEMP, "C:\\Users\\x\\AppData\\Local\\Temp");
+    const none = consoleEnv({ PATH: "C:\\Windows" });
+    assert.ok(none.TMP && path.isAbsolute(none.TMP) && none.TEMP === none.TMP);
+    assert.equal(consoleEnv({ TMP: "D:\\t", TEMP: "E:\\t" }).TMP, "D:\\t", "existing values are kept");
 });
 test("plugin timeout defaults to 30 s and honours AUTOCAD_PLUGIN_TIMEOUT_MS", () => {
     assert.equal(getPluginTimeoutMs({}), 30_000);

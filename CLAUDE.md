@@ -9,7 +9,7 @@ Servidor MCP en TypeScript (`src/`) para AutoCAD 2026, con dos caminos:
 
 | Camino | Dónde | Cómo |
 |---|---|---|
-| **Plugin en vivo** | `autocad-plugin/` (.NET 8, `HttpServer.cs` + `CommandProcessor.cs`) | `src/autocadClient.ts` hace POST a `http://localhost:12345/` con `{command, args}` y `Authorization: Bearer $MCP_AUTOCAD_TOKEN`. El plugin ejecuta en el hilo de AutoCAD con `ExecuteInCommandContextAsync`. |
+| **Plugin en vivo** | `autocad-plugin/` (.NET 8, `HttpServer.cs` + `CommandProcessor.cs`) | `src/autocadClient.ts` hace POST a `http://localhost:12345/` con `{command, args}` y `Authorization: Bearer $MCP_AUTOCAD_TOKEN`. El plugin hace `Post` de cada petición al `SynchronizationContext` del hilo principal (capturado en `Initialize`) y la ejecuta con `LockDocument`. Solo `run_command` con `wait` usa `ExecuteInCommandContextAsync`. |
 | **Headless** | `src/accoreconsole.ts` | `export_to_pdf/dxf/image`, `batch_export`, `execute_script_file` y el fallback de `generate_house_plan` generan un `.scr` y lanzan `accoreconsole.exe`. |
 
 El mapeo nombre de herramienta → comando del plugin está en `pluginCommandMap` (`src/index.ts`). El plugin normaliza el nombre (minúsculas, sin `_`). **Los nombres de los parámetros del esquema (`ListTools` en `src/index.ts`) deben coincidir con lo que lee `CommandProcessor.cs`.** Ese desajuste fue el origen del fallo más grave (ver auditoría).
@@ -21,6 +21,7 @@ npm run build                         # tsc → dist/ (dist/ está versionado: c
 npm test                              # tests TS sin AutoCAD (node:test, src/tests/*.test.ts)
 $env:AUTOCAD_IT=1; npm test           # + exportaciones reales con accoreconsole (≈10 s)
 npm run test:plugin                   # tests del plugin sin AutoCAD (tests/plugin-math, enlaza PluginMath.cs)
+node tests/live/plugin-live.mjs <dwg abierto> <carpeta salida>   # caso UTM de prompt.md con AutoCAD + plugin (BORRA el espacio modelo del dibujo)
 dotnet build autocad-plugin -c Release
 pwsh -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1   # AutoCAD cerrado; instala el bundle
 ```
@@ -47,11 +48,14 @@ pwsh -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1   # AutoCAD cerr
 6. Imágenes: `PNGOUT`/`BMPOUT` no sirven en headless. Usa `-PLOT` con `PublishToWeb PNG.pc3` / `PublishToWeb JPG.pc3`, que no preguntan unidades. Medios en píxeles predefinidos (`FHD (1920.00 x 1080.00 Pixels)`, `QHD …`, `4K UHD …`; lista en `RASTER_MEDIA`). En un medio vertical usa orientación **Portrait**: Landscape rota el dibujo.
 7. `DXFOUT`: las versiones son `R12`, `2000` … `2018` (`R2018` → "Invalid option keyword").
 8. accoreconsole escribe la salida en UTF-16LE y deja `plot.log` en el cwd. Por eso cada ejecución tiene su propia carpeta temporal como cwd.
+9. **accoreconsole necesita `TMP`.** Redirige su stdout a un archivo de `%TMP%`. Sin `TMP` falla con exit 1 y `Can't redirect stdout (file: \accc…)` antes de leer el script. Los clientes MCP lanzan el servidor con el entorno reducido del SDK (pasa `TEMP`, no `TMP`). `consoleEnv()` lo garantiza. Si pruebas el servidor a mano, usa el entorno por defecto del SDK, no `process.env` completo, o este fallo queda oculto.
 
-## Plugin en vivo: limitaciones conocidas
+## Plugin en vivo: despacho y limitaciones
 
-- `ExecuteInCommandContextAsync` solo corre cuando AutoCAD está libre en la línea de comandos. Con un comando esperando entrada (p. ej. un `run_command` encolado e incompleto), todas las peticiones esperan, y el cliente ve un timeout (`AUTOCAD_PLUGIN_TIMEOUT_MS`, 30 s).
-- `run_command` sin `wait` y `undo` están encolados: verifica el resultado. `run_command` con `wait: true` usa `Editor.CommandAsync`, pero no acepta LISP.
+- **No llames a APIs de AutoCAD desde los hilos HTTP.** Antes se llamaba a `ExecuteInCommandContextAsync` desde el pool sin observar su resultado, y ~30 % de las peticiones se perdían sin respuesta. Ahora `HttpServer.ExecuteOnMainThread` hace `Post` al contexto del hilo principal.
+- Si hay un comando activo (`CMDACTIVE` ≠ 0), la petición reintenta cada 200 ms y, pasado `MCP_AUTOCAD_BUSY_WAIT_MS` (20 s, menos que los 30 s del cliente), responde "AutoCAD is busy".
+- `run_command` sin `wait` y `undo` están encolados: verifica el resultado. `run_command` con `wait: true` usa `Editor.CommandAsync`, no acepta LISP, y si se acaban las entradas AutoCAD cierra el comando: revisa `lastPrompt`.
+- .NET no descarga ensamblados: para probar un plugin nuevo hay que **reiniciar AutoCAD**. Instala con `install-plugin.ps1` y arranca `acad.exe <dwg> /b <scr>`, donde el `.scr` hace `(command "_.NETLOAD" "<bundle>/Contents/Windows/AutoCAD.MCP.Plugin.dll")`. **No** cargues `autocad-plugin\bin\Release\…`: está versionado y puede ser viejo.
 
 ---
 
@@ -63,24 +67,28 @@ Alcance: `src/`, `autocad-plugin/`, `scripts/install-plugin.ps1` y los 8 fallos 
 
 | # | Fallo | Commit | Verificación |
 |---|---|---|---|
-| 1 | `add_angular_dimension` ignoraba sus puntos → cota en (0,0) | `fc5a5c6` | Tests sin AutoCAD: mapeo de claves y ángulos P1..P4 = 98°30'17", 94°25'29", 90°36'29", 76°27'46". **No probado en AutoCAD en vivo.** |
-| 2 | `get_drawing_extents` obsoleto | `93e67be` | Test del acumulador; compila. **No probado en vivo.** |
-| 3 | `save_drawing` sin path → HTTP 500 | `febb68e` | Compila. **No probado en vivo.** |
-| 4 | `export_to_pdf` / `export_to_image` fallaban siempre | `42d5ed0` | **Verificado con accoreconsole**: fallo reproducido; PDF A4/A3, PNG, JPG y DXF generados por el servidor MCP; PDF e imágenes abiertos y con el terreno completo. |
-| 5 | `temp/*.scr` en el cwd del cliente | `42d5ed0`, `120069c` | **Verificado**: servidor lanzado desde otra carpeta, sin `temp/` y con la carpeta temporal vacía al terminar. |
-| 6 | Timeouts de 5 s, comandos encolados | `916a8ee` | Test del timeout; compila. `wait=true` y el zoom síncrono **no probados en vivo**. |
-| 7 | Cotas y tablas con tamaños inservibles | `fc5a5c6`, `d38acdc` | Compila. **No probado en vivo** (las APIs de márgenes de celda y overrides de cota solo se validaron al compilar). |
-| 8 | `get_entity_properties` sin geometría de cotas | `fc5a5c6` | Compila. **No probado en vivo.** |
+Todo se verificó **con AutoCAD 2026 abierto** y el plugin nuevo cargado, con `tests/live/plugin-live.mjs` (27/27). El servidor se lanzó como lo hace un cliente MCP: otra carpeta y entorno reducido del SDK.
 
-En esta sesión el plugin no se cargó en AutoCAD: el bundle de `ApplicationPlugins` no hizo autoload y no se llegó a hacer un NETLOAD válido. Falta correr el caso de prueba del plugin de `prompt.md` (pasos 1 a 4).
+| # | Fallo | Commits | Verificación en vivo |
+|---|---|---|---|
+| 1 | `add_angular_dimension` ignoraba sus puntos → cota en (0,0) | `fc5a5c6` | Cotas con el arco hacia adentro: P1 98°30'17", P2 94°25'29", P3 90°36'29", P4 76°27'46" (mostrado igual). También con las claves viejas. Si falta `pt2X`, error 400 y no se crea nada. |
+| 2 | `get_drawing_extents` obsoleto | `93e67be` | Queda ~70 × 63 m alrededor del polígono sin ZOOM, y vuelve a ese tamaño tras borrar una línea en (0,0). |
+| 3 | `save_drawing` sin path → HTTP 500 | `febb68e`, `bb7b528` | Guarda sobre el archivo abierto (cambia la fecha de modificación) y devuelve la ruta. Actualiza `EXTMIN`/`EXTMAX` antes de guardar. |
+| 4 | `export_to_pdf` / `export_to_image` fallaban siempre | `42d5ed0`, `b6bd3b9` | Dos causas: falta de `TMP` en el entorno del cliente MCP (exit 1) y secuencia `-PLOT` incorrecta. PDF A3 (85 KB) y PNG 1920 × 1080 del DWG abierto en AutoCAD; abiertos, con terreno, cotas y tabla completos. |
+| 5 | `temp/*.scr` en el cwd del cliente | `42d5ed0`, `120069c` | Sin `temp/` en el cwd del cliente y `%TEMP%\autocad-mcp` vacío al terminar. |
+| 6 | Timeouts de 5 s, comandos encolados | `916a8ee`, `60faae7` | La causa principal eran las peticiones perdidas (ver abajo): ahora 0/40 perdidas, media 7 ms. `run_command` con `wait` → `success` y `lastPrompt`; sin `wait` → `queued`. `zoom_extents` síncrono. |
+| 7 | Cotas y tablas con tamaños inservibles | `fc5a5c6`, `d38acdc` | Alineada con `precision: 2` y `decimalSeparator: ","` → "76,00". Cotas con texto de 0,8. Tabla de 5 × 3 con `textHeight` 0,8 y `columnWidths` → 32 × 8,5 m (antes ~300 m de alto). `offset` negativo → cota a la derecha de p1→p2. |
+| 8 | `get_entity_properties` sin geometría de cotas | `fc5a5c6` | Devuelve tipo, centro, puntos de definición, `arcPoint`, `textPosition` y texto mostrado "98°30'17"". |
 
 ### Hallazgos adicionales corregidos
 
 | Severidad | Hallazgo | Corrección |
 |---|---|---|
-| Alta | `auto_dimension_room`: el esquema manda `minX…maxY` y el plugin leía `x1…y2` → las 4 cotas iban a (0,0). | Lee `minX…` (con `x1…` como alias). |
-| Alta | `trim_entity` / `extend_entity` encolaban `TRIM <handle>` (no selecciona nada) y respondían `success`. | Recorte/extensión geométricos reales (`GetSplitCurves`, `IntersectWith`). |
-| Alta | `create_block_definition`: ignoraba `entityHandles` (siempre "handles array is required") y desplazaba el bloque −base dos veces (Origin = base y además traslado). | Lee `entityHandles`, Origin = (0,0) y `DeepCloneObjects`. |
+| **Crítica** | ~30 % de las peticiones al plugin se perdían sin respuesta: `ExecuteInCommandContextAsync` se llamaba desde hilos del pool HTTP y no se observaba su resultado. | `Post` al `SynchronizationContext` del hilo principal, con espera si AutoCAD está ocupado (`60faae7`). Verificado: 0/40 perdidas. |
+| **Crítica** | accoreconsole fallaba con exit 1 cuando el servidor lo lanzaba un cliente MCP (sin `TMP`). | `consoleEnv()` (`b6bd3b9`). Reproducido y verificado. |
+| Alta | `auto_dimension_room`: el esquema manda `minX…maxY` y el plugin leía `x1…y2` → las 4 cotas iban a (0,0). | Lee `minX…` (con `x1…` como alias). Verificado en vivo. |
+| Alta | `trim_entity` / `extend_entity` encolaban `TRIM <handle>` (no selecciona nada) y respondían `success`. | Recorte/extensión geométricos reales (`GetSplitCurves`, `IntersectWith`). Verificado en vivo. |
+| Alta | `create_block_definition`: ignoraba `entityHandles` (siempre "handles array is required") y desplazaba el bloque −base dos veces (Origin = base y además traslado). | Lee `entityHandles`, Origin = (0,0) y `DeepCloneObjects`. Verificado en vivo: insertado en el punto base. |
 | Alta | `export_to_dxf` / `batch_export` dxf enviaban `R2018` → nunca generaban el DXF. | Palabras clave correctas. |
 | Alta | Timeouts de `exec` dejaban `accoreconsole.exe` colgado (solo se mataba `cmd.exe`). Rutas interpoladas en la línea de shell. | `spawn` sin shell y `taskkill /T`. |
 | Media | Errores del plugin (HTTP 500) llegaban como "Request failed with status code 500", sin el mensaje. | El cliente muestra `{error}`. El plugin usa 400 para errores de argumentos y no expone stack traces. |
@@ -96,10 +104,11 @@ En esta sesión el plugin no se cargó en AutoCAD: el bundle de `ApplicationPlug
 
 | Severidad | Hallazgo | Recomendación |
 |---|---|---|
-| Alta | **Autoload del bundle**: en esta sesión AutoCAD arrancó sin cargar el plugin, y no se investigó la causa (¿`SECURELOAD`, `TRUSTEDPATHS`, `PackageContents.xml` sin `SeriesMin`?). | Revisar con `APPAUTOLOAD`/`SECURELOAD`. Considerar añadir `SeriesMin="R25.1"` y la ruta del bundle a `TRUSTEDPATHS` en el instalador. |
+| Alta | **Autoload del bundle**: AutoCAD arranca sin cargar el plugin del bundle que instala `install-plugin.ps1`. Hay que hacer NETLOAD a mano o con `/b`. No se investigó la causa (¿`SECURELOAD`, `TRUSTEDPATHS`, `PackageContents.xml` sin `SeriesMin`?). | Revisar con `APPAUTOLOAD`/`SECURELOAD`. Considerar añadir `SeriesMin="R25.1"` y la ruta del bundle a `TRUSTEDPATHS` en el instalador. |
 | Media | Seguridad del puente HTTP: token por defecto `default-secret-token` en el cliente y el plugin, comparación no constante, y `run_command` / `run_lsp_script` ejecutan cualquier comando o LISP. Solo escucha en `localhost`. | Generar un token aleatorio en `install-plugin.ps1`, rechazar el token por defecto y usar `CryptographicOperations.FixedTimeEquals`. |
 | Media | `copy_entities` / `mirror_entities` usan `Entity.Clone()`: en bloques con atributos se pierden los atributos. | `db.DeepCloneObjects` como en `create_block_definition`. |
-| Media | `ExecuteInCommandContextAsync` bloquea todas las peticiones mientras un comando espera entrada. | Añadir un comando `cancel` que haga `SendStringToExecute("\x03\x03")` desde el hilo HTTP, o detectar `CMDACTIVE` antes de encolar. |
+| Media | Mientras un comando espera entrada, las peticiones responden "busy" a los 20 s; no hay forma de cancelarlo desde MCP. | Añadir una herramienta `cancel_command` (`SendStringToExecute("\x03\x03")`). |
+| Baja | `autocad-plugin/bin/Release/AutoCAD.MCP.Plugin.dll` está versionado y desactualizado: en la prueba se cargó por error ese DLL viejo. | Dejar de versionar `bin/` y `obj/`. |
 | Baja | `generate_house_plan` recarga el LSP generador antes de `extract_context`: regenera la casa entera y vuelve a guardar. Además usa rutas fijas en `outputs/`. | Cargar solo `extract_context.lsp`. |
 | Baja | Puerto `12345` fijo en el plugin (el cliente sí lee `AUTOCAD_PLUGIN_URL`). | Leer una variable de entorno. |
 | Baja | Higiene del repo: `dist/`, `autocad-plugin/bin` y `obj/` están versionados. `.gitignore` ignora `package.json` (que igual está versionado) y `package-lock.json`, así que las instalaciones no son reproducibles. El script `lint` usa eslint sin dependencia. `.env.example` apunta a AutoCAD 2024. | Dejar de versionar artefactos, versionar `package-lock.json` y quitar o configurar `lint`. |
