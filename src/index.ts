@@ -827,14 +827,18 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "create_table",
-        description: "Creates a table with specified rows, columns, and data.",
+        description: "Creates a table (insertion point = top-left corner) with specified rows, columns, and data. Row 0 is a normal header row (one cell per column) unless titleRow=true. Rows grow automatically if the text does not fit.",
         inputSchema: {
           type: "object",
           properties: {
             x: { type: "number" }, y: { type: "number" },
             rows: { type: "number" }, columns: { type: "number" },
-            rowHeight: { type: "number", description: "Row height (default 0.8)" },
-            columnWidth: { type: "number", description: "Column width (default 3.0)" },
+            textHeight: { type: "number", description: "Text height for every cell, in drawing units (e.g. 0.5 in a drawing in metres). Default: the table style's height" },
+            rowHeight: { type: "number", description: "Row height (default: textHeight + 2*cellMargin, or 0.8 without textHeight)" },
+            columnWidth: { type: "number", description: "Width for all columns (default 3.0)" },
+            columnWidths: { type: "array", items: { type: "number" }, description: "Width of each column (overrides columnWidth); length must equal columns" },
+            cellMargin: { type: "number", description: "Cell margin (default 0.4*textHeight when textHeight is given)" },
+            titleRow: { type: "boolean", description: "Make row 0 a merged title row (default false)" },
             data: { type: "array", items: { type: "array", items: { type: "string" } }, description: "2D array of cell values" },
             layer: { type: "string" }
           },

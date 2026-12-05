@@ -1772,30 +1772,64 @@ namespace AutoCAD.MCP.Plugin
         private object CreateTable(Dictionary<string, object>? args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
-            double x = GetDouble(args, "x");
-            double y = GetDouble(args, "y");
-            int rows = GetInt(args, "rows", 3);
-            int cols = GetInt(args, "columns", 3);
-            double rowHeight = GetDouble(args, "rowHeight", 0.8);
+            double x = Req(args, "x");
+            double y = Req(args, "y");
+            int rows = (int)Req(args, "rows");
+            int cols = (int)Req(args, "columns");
+            if (rows < 1 || cols < 1) throw new ToolArgumentException("rows and columns must be >= 1.");
+            double? textHeight = ArgReader.OptNullableDouble(args, "textHeight");
+            if (textHeight.HasValue && textHeight.Value <= 0) throw new ToolArgumentException("textHeight must be > 0.");
+            // Default row height: fits one line of the requested text (text + margins), else the old 0.8.
+            double? cellMargin = ArgReader.OptNullableDouble(args, "cellMargin");
+            double margin = cellMargin ?? (textHeight.HasValue ? textHeight.Value * 0.4 : -1);
+            double rowHeight = GetDouble(args, "rowHeight", textHeight.HasValue ? textHeight.Value + 2 * margin : 0.8);
             double colWidth = GetDouble(args, "columnWidth", 3.0);
+            var colWidths = GetArray(args, "columnWidths");
+            bool titleRow = GetBool(args, "titleRow", false);
             string layer = GetString(args, "layer");
             var data = GetArray(args, "data");
+
+            if (colWidths != null && colWidths.Count != cols)
+                throw new ToolArgumentException($"columnWidths has {colWidths.Count} values but the table has {cols} columns.");
 
             var db = ActiveDb;
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                var btr = (BlockTableRecord)tr.GetObject(
-                    ((BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead))[BlockTableRecord.ModelSpace],
-                    OpenMode.ForWrite);
+                var btr = OpenModelSpace(tr, db);
 
                 var table = new Table();
+                table.TableStyle = db.Tablestyle;
                 table.Position = new Point3d(x, y, 0);
                 table.SetSize(rows, cols);
                 table.SetRowHeight(rowHeight);
                 table.SetColumnWidth(colWidth);
+                if (colWidths != null)
+                    for (int c = 0; c < cols; c++)
+                        table.Columns[c].Width = ArgReader.ToDouble(colWidths[c]!.ToObject<object>()!, $"columnWidths[{c}]");
                 if (!string.IsNullOrEmpty(layer)) table.Layer = layer;
 
-                // Fill data if provided
+                // The default table style makes row 0 a merged "Title" row. Unless a title is requested,
+                // turn it into a normal header row with one cell per column.
+                if (!titleRow)
+                {
+                    try { table.UnmergeCells(CellRange.Create(table, 0, 0, 0, cols - 1)); } catch { /* not merged */ }
+                    table.Rows[0].Style = rows > 1 ? "_HEADER" : "_DATA";
+                }
+
+                for (int r = 0; r < rows; r++)
+                {
+                    for (int c = 0; c < cols; c++)
+                    {
+                        var cell = table.Cells[r, c];
+                        if (textHeight.HasValue) cell.TextHeight = textHeight.Value;
+                        if (margin >= 0)
+                        {
+                            cell.Borders.Top.Margin = margin; cell.Borders.Bottom.Margin = margin;
+                            cell.Borders.Left.Margin = margin; cell.Borders.Right.Margin = margin;
+                        }
+                    }
+                }
+
                 if (data != null)
                 {
                     for (int r = 0; r < Math.Min(data.Count, rows); r++)
@@ -1809,11 +1843,18 @@ namespace AutoCAD.MCP.Plugin
                     }
                 }
 
+                table.GenerateLayout();
                 btr.AppendEntity(table);
                 tr.AddNewlyCreatedDBObject(table, true);
                 tr.Commit();
 
-                return new { status = "success", handle = table.Handle.Value.ToString("X") };
+                return new
+                {
+                    status = "success",
+                    handle = table.Handle.Value.ToString("X"),
+                    width = table.Width,
+                    height = table.Height
+                };
             }
         }
 
