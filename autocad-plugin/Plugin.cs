@@ -25,7 +25,17 @@ namespace AutoCAD.MCP.Plugin
                 var doc = Application.DocumentManager.MdiActiveDocument;
                 doc?.Editor.WriteMessage("\n[MCP] Initializing AutoCAD MCP Plugin...");
 
-                _server = new HttpServer("http://localhost:12345/");
+                // Initialize runs on AutoCAD's main thread: capture its SynchronizationContext so the
+                // HTTP threads can marshal work back to it. If AutoCAD has not installed one yet,
+                // create the WinForms one (bound to this thread's message loop).
+                var mainContext = System.Threading.SynchronizationContext.Current;
+                if (mainContext == null)
+                {
+                    mainContext = new System.Windows.Forms.WindowsFormsSynchronizationContext();
+                    System.Threading.SynchronizationContext.SetSynchronizationContext(mainContext);
+                }
+
+                _server = new HttpServer("http://localhost:12345/", mainContext);
                 _server.Start();
 
                 doc?.Editor.WriteMessage("\n[MCP] Server listening on http://localhost:12345/");

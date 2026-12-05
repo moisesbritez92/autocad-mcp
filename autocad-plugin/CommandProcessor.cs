@@ -382,14 +382,24 @@ namespace AutoCAD.MCP.Plugin
             var tokens = CommandTokenizer.Tokenize(command);
             if (tokens.Count == 0) throw new ToolArgumentException("Empty command.");
 
-            var ed = ActiveEditor;
-            await ed.CommandAsync(tokens.Cast<object>().ToArray());
+            await ActiveEditor.CommandAsync(tokens.Cast<object>().ToArray());
+            // Whether the command really finished is decided by HttpServer AFTER the command context
+            // ends (CompleteRunCommand): right after CommandAsync returns, CMDACTIVE is still set while
+            // AutoCAD closes the command, even for one that completed.
+            return tokens;
+        }
 
-            int cmdActive = Convert.ToInt32(Application.GetSystemVariable("CMDACTIVE"));
+        /// <summary>
+        /// Final result of run_command wait=true, called in application context once the command
+        /// context has ended. <paramref name="finished"/> = CMDACTIVE went back to 0.
+        /// </summary>
+        public object CompleteRunCommand(object tokensObj, bool finished)
+        {
+            var tokens = tokensObj as List<string> ?? new List<string>();
             string lastPrompt = Convert.ToString(Application.GetSystemVariable("LASTPROMPT")) ?? "";
-            if (cmdActive != 0)
+            if (!finished)
             {
-                // The command is still waiting for input: cancel it so later requests are not blocked.
+                // Still asking for input: cancel it so later requests are not blocked.
                 try { ActiveDoc.SendStringToExecute("\x03\x03", true, false, false); } catch { /* ignore */ }
                 return new
                 {
@@ -401,14 +411,13 @@ namespace AutoCAD.MCP.Plugin
             return new { status = "success", message = "Command completed", inputs = tokens, lastPrompt };
         }
 
-        /// <summary>Entry point used by HttpServer. Commands that need to await AutoCAD run here.</summary>
+        /// <summary>True for requests that must run inside the command context (Editor.CommandAsync).</summary>
+        public bool NeedsCommandContext(McpCommandRequest request)
+            => request.Command.ToLower().Replace("_", "") == "runcommand" && GetBool(request.Args, "wait");
+
+        /// <summary>Entry point used by HttpServer for requests where <see cref="NeedsCommandContext"/> is true.</summary>
         public System.Threading.Tasks.Task<object>? TryProcessAsync(McpCommandRequest request)
-        {
-            string key = request.Command.ToLower().Replace("_", "");
-            if (key == "runcommand" && GetBool(request.Args, "wait"))
-                return RunCommandAndWait(request.Args);
-            return null;
-        }
+            => NeedsCommandContext(request) ? RunCommandAndWait(request.Args) : null;
 
         private object RunLspScript(Dictionary<string, object>? args)
         {

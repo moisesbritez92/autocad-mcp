@@ -327,7 +327,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "run_command",
-        description: "Sends a command string to the AutoCAD command line (supports LISP expressions). By default the command is QUEUED and runs after the response (status 'queued'): verify the result afterwards. With wait=true it runs via Editor.CommandAsync and returns only when AutoCAD has consumed every input (no LISP; separate inputs with spaces, quote inputs that contain spaces, \"\" = Enter), returning the last prompt.",
+        description: "Sends a command string to the AutoCAD command line (supports LISP expressions). By default the command is QUEUED and runs after the response (status 'queued'): verify the result afterwards. With wait=true it runs via Editor.CommandAsync and returns only when AutoCAD has consumed every input (no LISP; separate inputs with spaces, quote inputs that contain spaces, \"\" = Enter), returning the last prompt. If the inputs run out, AutoCAD ends the command (e.g. LINE without a final \"\") — check lastPrompt.",
         inputSchema: {
           type: "object",
           properties: {
