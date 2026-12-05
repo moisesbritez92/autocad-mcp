@@ -71,11 +71,11 @@ npm start
 | Tool | Description |
 |------|-------------|
 | `query_entities` | Search by type/layer with limit |
-| `get_entity_properties` | Full properties by handle |
+| `get_entity_properties` | Full properties by handle (dimensions: definition points, text position, displayed text) |
 | `measure_distance` | Distance between two points |
 | `measure_area` | Area & perimeter of closed entity |
 | `count_entities` | Count + breakdown by type/layer |
-| `get_drawing_extents` | Bounding box of all entities |
+| `get_drawing_extents` | Bounding box computed entity by entity (always current, no ZOOM/REGEN needed) |
 
 #### Modify & Transform (9)
 | Tool | Description |
@@ -86,6 +86,8 @@ npm start
 | `copy_entities` | Duplicate with offset |
 | `mirror_entities` | Mirror across axis line |
 | `offset_entity` | Offset curve at distance |
+| `trim_entity` | Trim a curve at cutting entities (`mode`: keep / remove the picked piece) |
+| `extend_entity` | Extend a line/arc/open polyline end to a boundary |
 | `erase_entities` | Delete by handles |
 | `change_layer` | Move entities to layer |
 | `change_color` | Change ACI color |
@@ -103,10 +105,12 @@ npm start
 | Tool | Description |
 |------|-------------|
 | `add_linear_dimension` | H/V/auto dimension |
-| `add_aligned_dimension` | Aligned dimension |
+| `add_aligned_dimension` | Aligned dimension. `offset` > 0 = left of p1→p2, < 0 = right |
+| `add_angular_dimension` | 3-point angle: `centerX/Y`, `pt1X/Y`, `pt2X/Y`, `arcX/Y` (the arc point picks the measured angle); `angleFormat`: decimal / dms |
+| `auto_dimension_room` | 4 aligned dimensions around `minX/minY/maxX/maxY` |
 | `add_radial_dimension` | Radius dimension on circle/arc |
 | `create_leader` | Leader with text |
-| `create_table` | Table with data |
+| `create_table` | Table with data; `textHeight`, `columnWidths`, `rowHeight`, `titleRow` |
 | `update_text` | Modify existing text |
 
 #### Layer Management (5)
@@ -121,12 +125,14 @@ npm start
 #### Document & Export (6)
 | Tool | Description |
 |------|-------------|
-| `save_drawing` | Save or Save As |
-| `zoom_extents` | Zoom to fit all entities |
-| `undo` | Undo N operations |
-| `run_command` | Raw command / LISP expression |
-| `export_to_pdf` | DWG → PDF (headless) |
-| `export_to_dxf` | DWG → DXF (headless) |
+| `save_drawing` | Save in place (no `path`) or Save As; returns the saved path |
+| `zoom_extents` | Zoom to the real extents (synchronous) |
+| `undo` | Undo N operations (queued) |
+| `run_command` | Raw command / LISP expression. Queued by default (`status: queued`); `wait: true` waits for the command to finish (no LISP) |
+| `export_to_pdf` | DWG → PDF (headless); `paperSize` (unquoted), `orientation`, `plotStyle`, `plotter` |
+| `export_to_dxf` | DWG → DXF (headless), versions R12…2018 |
+| `export_to_image` | DWG → PNG/JPG (headless, PublishToWeb plotters, nearest predefined pixel size) |
+| `batch_export` | Several DWGs → PDF/DXF/PNG/JPG, each output verified |
 
 #### Batch & Generation (3)
 | Tool | Description |
@@ -162,4 +168,39 @@ AUTOCAD_CONSOLE_PATH="C:\Program Files\Autodesk\AutoCAD 2026\accoreconsole.exe"
 AUTOCAD_SCRIPTS_DIR="./scripts"
 AUTOCAD_PLUGIN_URL="http://localhost:12345"
 MCP_AUTOCAD_TOKEN="default-secret-token"
+# Optional
+AUTOCAD_PLUGIN_TIMEOUT_MS=30000      # per plugin request (default 30 s)
+AUTOCAD_TEMP_DIR="C:\Temp\autocad-mcp" # generated .scr/.lsp (default: %TEMP%\autocad-mcp)
+AUTOCAD_EXPORT_TIMEOUT_MS=120000     # per accoreconsole export
+```
+
+## Dimensions in metre drawings
+
+All dimension tools accept optional overrides so sizes are usable without a custom style:
+`dimStyle`, `textHeight`, `arrowSize`, `precision` (trailing zeros kept: `76,00`), `decimalSeparator`,
+and for angular dimensions `angleFormat` (`decimal` | `dms`). Example for a terrain in UTM metres:
+
+```json
+{ "name": "add_angular_dimension", "arguments": {
+  "centerX": 557367.858, "centerY": 7186887.924,
+  "pt1X": 557352.460, "pt1Y": 7186899.392, "pt2X": 557421.769, "pt2Y": 7186941.493,
+  "arcX": 557370.9, "arcY": 7186892.0,
+  "textHeight": 0.8, "angleFormat": "dms" } }
+```
+
+Missing required parameters now return an error (HTTP 400 from the plugin) instead of silently using 0.
+
+## Headless exports (accoreconsole)
+
+- Every export runs on a **copy** of the DWG in its own temp folder (the DWG may be open in AutoCAD, but save it first), plots to a temp file and only writes `outputPath` when the file exists and is not empty. On failure the tool returns the exit code and the accoreconsole output.
+- Script rules learned the hard way: one input per line; file names in double quotes; **paper names without quotes**; never end a `.scr` with a blank line (it repeats the last command; after `-PLOT` accoreconsole crashed and left `*_recover.dwg`).
+- Generated `.scr`/`.lsp` files go to `%TEMP%\autocad-mcp` (or `AUTOCAD_TEMP_DIR`), never to the client's working directory, and are deleted after each export.
+- `scripts/`, `blocks/` and `outputs/` default to the repository folder (not the client's working directory); override them with `AUTOCAD_SCRIPTS_DIR`, `AUTOCAD_BLOCKS_DIR`, `AUTOCAD_OUTPUTS_DIR`.
+
+## Tests
+
+```powershell
+npm test                      # TS unit tests (no AutoCAD)
+$env:AUTOCAD_IT=1; npm test   # + real exports with accoreconsole
+npm run test:plugin           # plugin math (angular mapping, extents) without AutoCAD
 ```
