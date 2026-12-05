@@ -2014,6 +2014,9 @@ namespace AutoCAD.MCP.Plugin
 
             using (doc.LockDocument())
             {
+                // Refresh EXTMIN/EXTMAX before saving: headless "-PLOT Extents" (export_to_pdf/image)
+                // uses the stored values, which are only updated on regen, and clipped dimension text.
+                db.UpdateExt(true);
                 db.SaveAs(path, true, DwgVersion.Current, db.SecurityParameters);
             }
             var info = new FileInfo(path);
