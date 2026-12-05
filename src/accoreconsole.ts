@@ -222,11 +222,25 @@ function killTree(pid: number | undefined): void {
   }
 }
 
+/**
+ * Environment for accoreconsole. MCP clients start servers with a reduced environment (the MCP SDK
+ * passes only a whitelist; TMP is not in it). accoreconsole redirects its stdout to a file in the
+ * temp folder and, without TMP/TEMP, fails with "Can't redirect stdout (file: \accc…)" and exit
+ * code 1 — the bare "Command failed" seen in real use. Guarantee both variables.
+ */
+export function consoleEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const valid = (v?: string) => !!v && v.trim() !== "" && path.isAbsolute(v);
+  const tmp = [env.TMP, env.TEMP, os.tmpdir()].find(valid)
+    ?? path.join(env.LOCALAPPDATA || env.USERPROFILE || "C:\\Windows", "Temp");
+  return { ...env, TMP: valid(env.TMP) ? env.TMP : tmp, TEMP: valid(env.TEMP) ? env.TEMP : tmp };
+}
+
 /** Spawns accoreconsole without a shell (no quoting/injection issues) and kills it on timeout. */
 export function spawnConsole(args: string[], opts: { cwd?: string; timeoutMs: number; consolePath?: string }): Promise<ConsoleRunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(opts.consolePath ?? AUTOCAD_CONSOLE_PATH, args, {
       cwd: opts.cwd,
+      env: consoleEnv(),
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
