@@ -1890,19 +1890,38 @@ namespace AutoCAD.MCP.Plugin
 
         private object SaveDrawing(Dictionary<string, object>? args)
         {
-            string path = GetString(args, "path");
-            var db = ActiveDb;
+            string path = GetString(args, "path").Trim();
+            var doc = ActiveDoc;
+            var db = doc.Database;
 
             if (string.IsNullOrEmpty(path))
             {
-                db.Save();
-                return new { status = "success", message = "Drawing saved" };
+                // Database.Save() is not valid for a document open in the editor (that caused the
+                // HTTP 500). Save in place with SaveAs on the document's own file instead.
+                bool titled = Convert.ToInt32(Application.GetSystemVariable("DWGTITLED")) != 0;
+                string current = db.Filename;
+                if (!titled || string.IsNullOrEmpty(current) ||
+                    current.EndsWith(".dwt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new { status = "error", message = "The drawing has never been saved and has no file name; call save_drawing with 'path'." };
+                }
+                path = current;
             }
             else
             {
-                db.SaveAs(path, DwgVersion.Current);
-                return new { status = "success", message = $"Drawing saved as {path}" };
+                if (!Path.IsPathRooted(path)) throw new ToolArgumentException("path must be an absolute file path.");
+                if (!path.EndsWith(".dwg", StringComparison.OrdinalIgnoreCase)) path += ".dwg";
+                var dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    throw new ToolArgumentException($"Folder does not exist: {dir}");
             }
+
+            using (doc.LockDocument())
+            {
+                db.SaveAs(path, true, DwgVersion.Current, db.SecurityParameters);
+            }
+            var info = new FileInfo(path);
+            return new { status = "success", message = "Drawing saved", path = info.FullName, bytes = info.Exists ? info.Length : 0 };
         }
 
         private object ZoomExtents()

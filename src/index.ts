@@ -896,11 +896,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       // ── Document Operations ─────────────────────────────────────────
       {
         name: "save_drawing",
-        description: "Saves the current drawing. Optionally saves to a new path (Save As).",
+        description: "Saves the current drawing in place (when 'path' is omitted) or to another file. Returns the final saved path. A drawing that was never saved needs 'path'.",
         inputSchema: {
           type: "object",
           properties: {
-            path: { type: "string", description: "Optional path for Save As (omit for Save)" }
+            path: { type: "string", description: "Optional absolute .dwg path (omit to save over the open file)" }
           }
         }
       },
