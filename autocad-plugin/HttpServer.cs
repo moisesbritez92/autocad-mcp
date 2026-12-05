@@ -94,16 +94,29 @@ namespace AutoCAD.MCP.Plugin
                         return;
                     }
 
+                    // Health check that does not wait for AutoCAD's main thread.
+                    if (commandRequest.Command == "__ping__")
+                    {
+                        WriteResponse(resp, new { status = "ok" });
+                        return;
+                    }
+
                     // Execute on Main Thread
-                    var result = await ExecuteOnMainThread(() => _processor.Process(commandRequest));
-                    
+                    var result = await ExecuteOnMainThread(commandRequest);
+
                     WriteResponse(resp, result);
                 }
             }
             catch (Exception ex)
             {
-                resp.StatusCode = 500;
-                WriteResponse(resp, new { error = ex.Message, stack = ex.StackTrace });
+                // Argument problems are the caller's fault (400) and carry a message meant for the client.
+                bool badRequest = ex is ToolArgumentException || ex is ArgumentException || ex is JsonException;
+                resp.StatusCode = badRequest ? 400 : 500;
+                string message = ex is Autodesk.AutoCAD.Runtime.Exception acEx
+                    ? $"AutoCAD error {acEx.ErrorStatus}: {ex.Message}"
+                    : ex.Message;
+                try { WriteResponse(resp, new { error = message, type = ex.GetType().Name }); }
+                catch { /* client went away */ }
             }
         }
 
@@ -120,7 +133,10 @@ namespace AutoCAD.MCP.Plugin
         // Helper to run code on AutoCAD main thread
         // Correct pattern: use Application.DocumentManager.ExecuteInCommandContextAsync
         // which queues work on AutoCAD's main execution thread and awaits the result.
-        private Task<object> ExecuteOnMainThread(Func<object> action)
+        // NOTE: ExecuteInCommandContextAsync only runs when AutoCAD is idle at the command prompt.
+        // If a command is waiting for input (e.g. a queued run_command missing inputs), requests
+        // wait until it finishes or is cancelled; the MCP client sees a timeout meanwhile.
+        private Task<object> ExecuteOnMainThread(McpCommandRequest request)
         {
             var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -128,7 +144,6 @@ namespace AutoCAD.MCP.Plugin
             // This is the supported API for calling AutoCAD database operations from a background thread.
             Application.DocumentManager.ExecuteInCommandContextAsync(async (unused) =>
             {
-                await Task.Yield(); // yield to ensure we are truly on the command context thread
                 try
                 {
                     var doc = Application.DocumentManager.MdiActiveDocument;
@@ -138,15 +153,23 @@ namespace AutoCAD.MCP.Plugin
                         return;
                     }
 
+                    // Commands that must await AutoCAD (Editor.CommandAsync) run without an explicit
+                    // document lock: the command context already owns the document.
+                    var asyncWork = _processor.TryProcessAsync(request);
+                    if (asyncWork != null)
+                    {
+                        tcs.SetResult(await asyncWork);
+                        return;
+                    }
+
                     using (doc.LockDocument())
                     {
-                        var result = action();
-                        tcs.SetResult(result);
+                        tcs.SetResult(_processor.Process(request));
                     }
                 }
                 catch (Exception ex)
                 {
-                    tcs.SetException(ex);
+                    tcs.TrySetException(ex);
                 }
             }, null);
 

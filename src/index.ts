@@ -360,11 +360,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "run_command",
-        description: "Sends a command string to the AutoCAD command line (supports LISP expressions).",
+        description: "Sends a command string to the AutoCAD command line (supports LISP expressions). By default the command is QUEUED and runs after the response (status 'queued'): verify the result afterwards. With wait=true it runs via Editor.CommandAsync and returns only when AutoCAD has consumed every input (no LISP; separate inputs with spaces, quote inputs that contain spaces, \"\" = Enter), returning the last prompt.",
         inputSchema: {
           type: "object",
           properties: {
-            command: { type: "string", description: "AutoCAD command or LISP expression" }
+            command: { type: "string", description: "AutoCAD command or LISP expression, e.g. '-PLOT Y Model \"DWG To PDF.pc3\" ...'" },
+            wait: { type: "boolean", description: "Wait until the command finishes (default false = queued). Not for LISP expressions." }
           },
           required: ["command"]
         }
@@ -906,12 +907,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "zoom_extents",
-        description: "Zoom to show all entities in the drawing.",
+        description: "Zooms the model-space view to the real extents of all entities. Done synchronously (no queued ZOOM).",
         inputSchema: { type: "object", properties: {} }
       },
       {
         name: "undo",
-        description: "Undo the last N operations.",
+        description: "Undo the last N operations. Queued: it runs after the response (status 'queued'), so verify the drawing afterwards.",
         inputSchema: {
           type: "object",
           properties: {

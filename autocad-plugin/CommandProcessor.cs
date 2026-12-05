@@ -355,13 +355,59 @@ namespace AutoCAD.MCP.Plugin
 
         private object RunCommand(Dictionary<string, object>? args)
         {
-            if (args == null) throw new ArgumentNullException(nameof(args));
-            string command = GetString(args, "command");
+            string command = ReqString(args, "command");
 
             var doc = ActiveDoc;
             doc.SendStringToExecute($"{command} ", true, false, false);
 
-            return new { status = "success", message = "Command queued" };
+            return new
+            {
+                status = "queued",
+                message = "Command queued with SendStringToExecute; it runs after this response is sent. " +
+                          "Verify the result (or use wait=true for commands that do not need LISP)."
+            };
+        }
+
+        /// <summary>
+        /// run_command with wait=true: runs the command through Editor.CommandAsync inside the command
+        /// context and only returns after AutoCAD has consumed every input. Must run on the command
+        /// context (HttpServer calls it from ExecuteInCommandContextAsync).
+        /// </summary>
+        private static async System.Threading.Tasks.Task<object> RunCommandAndWait(Dictionary<string, object>? args)
+        {
+            string command = ReqString(args, "command");
+            if (command.TrimStart().StartsWith("("))
+                throw new ToolArgumentException("wait=true does not support LISP expressions; send them without wait (queued).");
+
+            var tokens = CommandTokenizer.Tokenize(command);
+            if (tokens.Count == 0) throw new ToolArgumentException("Empty command.");
+
+            var ed = ActiveEditor;
+            await ed.CommandAsync(tokens.Cast<object>().ToArray());
+
+            int cmdActive = Convert.ToInt32(Application.GetSystemVariable("CMDACTIVE"));
+            string lastPrompt = Convert.ToString(Application.GetSystemVariable("LASTPROMPT")) ?? "";
+            if (cmdActive != 0)
+            {
+                // The command is still waiting for input: cancel it so later requests are not blocked.
+                try { ActiveDoc.SendStringToExecute("\x03\x03", true, false, false); } catch { /* ignore */ }
+                return new
+                {
+                    status = "error",
+                    message = "The command did not finish with the given inputs (it was still asking for input and was cancelled).",
+                    inputs = tokens, lastPrompt
+                };
+            }
+            return new { status = "success", message = "Command completed", inputs = tokens, lastPrompt };
+        }
+
+        /// <summary>Entry point used by HttpServer. Commands that need to await AutoCAD run here.</summary>
+        public System.Threading.Tasks.Task<object>? TryProcessAsync(McpCommandRequest request)
+        {
+            string key = request.Command.ToLower().Replace("_", "");
+            if (key == "runcommand" && GetBool(request.Args, "wait"))
+                return RunCommandAndWait(request.Args);
+            return null;
         }
 
         private object RunLspScript(Dictionary<string, object>? args)
@@ -1924,19 +1970,58 @@ namespace AutoCAD.MCP.Plugin
             return new { status = "success", message = "Drawing saved", path = info.FullName, bytes = info.Exists ? info.Length : 0 };
         }
 
+        /// <summary>
+        /// Zoom to the real extents (computed per entity, see GetDrawingExtents) by setting the view
+        /// directly, so it is done when the response returns (no queued ZOOM command).
+        /// </summary>
         private object ZoomExtents()
         {
             var doc = ActiveDoc;
-            doc.SendStringToExecute("._ZOOM _E ", true, false, false);
-            return new { status = "success", message = "Zoom extents queued" };
+            var db = doc.Database;
+            var ed = doc.Editor;
+
+            if (Convert.ToInt32(Application.GetSystemVariable("TILEMODE")) == 0)
+            {
+                // Paper-space layout: fall back to the command (queued).
+                doc.SendStringToExecute("._ZOOM _E ", true, false, false);
+                return new { status = "queued", message = "Layout active: ZOOM Extents queued (verify afterwards)." };
+            }
+
+            var acc = ComputeModelSpaceExtents(db);
+            if (!acc.HasValue)
+                return new { status = "success", message = "Nothing to zoom to: model space is empty." };
+
+            using (ViewTableRecord view = ed.GetCurrentView())
+            {
+                // WCS → DCS of the current view
+                Matrix3d wcs2dcs = (Matrix3d.Rotation(-view.ViewTwist, view.ViewDirection, view.Target) *
+                                    Matrix3d.Displacement(view.Target - Point3d.Origin) *
+                                    Matrix3d.PlaneToWorld(view.ViewDirection)).Inverse();
+                var ext = new Extents3d(new Point3d(acc.MinX, acc.MinY, 0), new Point3d(acc.MaxX, acc.MaxY, 0));
+                ext.TransformBy(wcs2dcs);
+
+                double w = Math.Max(ext.MaxPoint.X - ext.MinPoint.X, 1e-6);
+                double h = Math.Max(ext.MaxPoint.Y - ext.MinPoint.Y, 1e-6);
+                double ratio = view.Width / Math.Max(view.Height, 1e-9);
+                const double margin = 1.05;
+                if (w / h > ratio) h = w / ratio; else w = h * ratio;
+
+                view.CenterPoint = new Point2d((ext.MinPoint.X + ext.MaxPoint.X) / 2, (ext.MinPoint.Y + ext.MaxPoint.Y) / 2);
+                view.Width = w * margin;
+                view.Height = h * margin;
+                ed.SetCurrentView(view);
+            }
+            ed.Regen();
+            return new { status = "success", message = "Zoomed to extents", minX = acc.MinX, minY = acc.MinY, maxX = acc.MaxX, maxY = acc.MaxY };
         }
 
         private object Undo(Dictionary<string, object>? args)
         {
             int count = GetInt(args, "count", 1);
+            if (count < 1) throw new ToolArgumentException("count must be >= 1.");
             var doc = ActiveDoc;
             doc.SendStringToExecute($"._UNDO {count} ", true, false, false);
-            return new { status = "success", message = $"Undo {count} queued" };
+            return new { status = "queued", message = $"Undo {count} queued; it runs after this response. Verify the drawing afterwards." };
         }
 
         // ═══════════════════════════════════════════════════════════════════
