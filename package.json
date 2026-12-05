@@ -8,7 +8,9 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "ts-node src/index.ts",
-    "lint": "eslint src/**/*.ts"
+    "lint": "eslint src/**/*.ts",
+    "test": "npm run build && node --test \"dist/tests/*.test.js\"",
+    "test:plugin": "dotnet run --project tests/plugin-math"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.1",

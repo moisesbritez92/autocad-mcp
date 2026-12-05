@@ -10,82 +10,43 @@ import {
   ErrorCode,
   McpError
 } from "@modelcontextprotocol/sdk/types.js";
-import { exec, spawn } from "child_process";
-import { promisify } from "util";
+import { spawn } from "child_process";
 import path from "path";
 import fs from "fs/promises";
 import dotenv from "dotenv";
-import { Buffer } from "buffer";
 import { sendAutoCADCommand } from "./autocadClient.js";
 import { resolveHouseSpec } from "./nlpParser.js";
 import { generateLayout } from "./layoutEngine.js";
 import { generateLSP, writeLSPToTemp, writeRunScript } from "./lspGenerator.js";
 import { validateDrawing, validateLayoutQuick, extractValidation, runSemanticPipeline } from "./validationPipeline.js";
+import {
+  AUTOCAD_CONSOLE_PATH,
+  getTempDir,
+  spawnConsole,
+  runScriptOnCopy,
+  buildModelPlotScript,
+  buildDxfScript,
+  pickRasterMedia,
+  rasterPlotterFor,
+  fileSize,
+  describeFailure,
+  DXF_VERSIONS,
+  type ConsoleRunResult,
+} from "./accoreconsole.js";
 
 // Load environment variables
 dotenv.config();
 
 // Configuration
-// Try to find AutoCAD Core Console or use environment variable
-const AUTOCAD_CONSOLE_PATH = process.env.AUTOCAD_CONSOLE_PATH || "C:\\Program Files\\Autodesk\\AutoCAD 2026\\accoreconsole.exe";
+// AUTOCAD_CONSOLE_PATH comes from ./accoreconsole.ts (env var or the AutoCAD 2026 default).
 const SCRIPTS_DIR = process.env.AUTOCAD_SCRIPTS_DIR || path.join(process.cwd(), "scripts");
 const BLOCKS_DIR = process.env.AUTOCAD_BLOCKS_DIR || path.join(process.cwd(), "blocks");
-const TEMP_DIR = process.env.AUTOCAD_TEMP_DIR || path.join(process.cwd(), "temp");
+// Generated .scr/.lsp files go to the OS temp folder, never to the client's working directory.
+const TEMP_DIR = getTempDir();
 const OUTPUTS_DIR = process.env.AUTOCAD_OUTPUTS_DIR || path.join(process.cwd(), "outputs");
 const SEMANTIC_SCRIPT = process.env.SEMANTIC_EXTRACT_SCRIPT || path.join(process.cwd(), "scripts", "semantic_extract.py");
 const HOUSE_PROMPT_NAME = "house_generator";
-
-const execAsync = promisify(exec);
-
-function decodeAutoCADOutput(output: string | Buffer | null | undefined): string {
-  if (output == null) return "";
-
-  if (Buffer.isBuffer(output)) {
-    const utf16 = output.toString("utf16le").replace(/\u0000/g, "").trim();
-    if (utf16) return utf16;
-    return output.toString("utf8").replace(/\u0000/g, "").trim();
-  }
-
-  if (typeof output === "string") {
-    if (output.includes("\u0000") || output.includes("\0")) {
-      return output.replace(/\u0000|\0/g, "").trim();
-    }
-    return output.trim();
-  }
-
-  return String(output).trim();
-}
-
-function cleanAutoCADOutput(output: string): string {
-  if (!output) return "";
-
-  const noisePatterns = [
-    /^Redirect stdout /i,
-    /^AcCoreConsole: /i,
-    /^AutoCAD Core Engine Console /i,
-    /^Execution Path:/i,
-    /^[A-Z]:\\Program Files\\Autodesk\\.*accoreconsole\.exe$/i,
-    /^Current Directory:/i,
-    /^Version Number:/i,
-    /^LogFilePath has been set to the working folder\.?$/i,
-    /^LogFilePath has been restored to .*$/i,
-    /^CoreHeartBeat$/i,
-    /^Regenerating model\.?$/i,
-    /^Loading Modeler DLLs\.?$/i,
-    /^\*\*\*\* System Variable Changed \*\*\*\*$/i,
-    /^1 of the monitored system variables has changed from the preferred value\..*$/i,
-    /^AutoCAD menu utilities loaded\.?$/i,
-    /^Command:$/i
-  ];
-
-  const cleanedLines = output
-    .split(/\r?\n/)
-    .map(line => line.trimEnd())
-    .filter(line => line.trim() !== "")
-    .filter(line => !noisePatterns.some(pattern => pattern.test(line)));
-
-  return cleanedLines.join("\n").trim();
-}
+const EXPORT_TIMEOUT_MS = Number(process.env.AUTOCAD_EXPORT_TIMEOUT_MS) || 120_000;
 
 function summarizeExecution(stdout: string, stderr: string, hadError = false): string {
   const combined = `${stdout}\n${stderr}`.trim();
@@ -928,13 +889,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       // ── Export (headless via accoreconsole) ──────────────────────────
       {
         name: "export_to_pdf",
-        description: "Exports a DWG to PDF using accoreconsole (headless). Uses the DWG-to-PDF.pc3 plotter.",
+        description: "Exports the Model space of a saved DWG to PDF with accoreconsole (headless, works on a temporary copy, so the DWG may be open in AutoCAD — save it first). Plots extents, fit to paper, centered. Reports an error with the console output if the PDF is not produced.",
         inputSchema: {
           type: "object",
           properties: {
             drawingPath: { type: "string", description: "Path to source .dwg file" },
-            outputPath: { type: "string", description: "Path for output .pdf file" },
-            paperSize: { type: "string", description: "Paper size e.g. 'ISO_A4_(210.00_x_297.00_MM)' (default auto)" }
+            outputPath: { type: "string", description: "Absolute path for the output .pdf file (overwritten on success)" },
+            paperSize: { type: "string", description: "Paper name of the plotter, canonical or as listed by AutoCAD, WITHOUT quotes. Default 'ISO_A4_(210.00_x_297.00_MM)'. Others: 'ISO_full_bleed_A3_(420.00_x_297.00_MM)', 'ISO full bleed A3 (420.00 x 297.00 MM)'" },
+            orientation: { type: "string", enum: ["landscape", "portrait"], description: "Default landscape" },
+            plotStyle: { type: "string", description: "Plot style table (default monochrome.ctb; '.' = none)" },
+            plotter: { type: "string", description: "PC3 plotter (default 'DWG To PDF.pc3')" }
           },
           required: ["drawingPath", "outputPath"]
         }
@@ -1062,21 +1026,23 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       // ── Export Image (headless) ─────────────────────────────────────
       {
         name: "export_to_image",
-        description: "Exports a DWG to PNG or BMP image using accoreconsole (headless).",
+        description: "Exports the Model space of a saved DWG to a PNG or JPG image with accoreconsole (headless) by plotting extents with the 'PublishToWeb PNG/JPG.pc3' plotters. The size is the predefined plotter size closest to width x height (e.g. 1920x1080, 2560x1440, 3840x2160, 1280x1024, portrait 1024x1280).",
         inputSchema: {
           type: "object",
           properties: {
             drawingPath: { type: "string", description: "Path to source .dwg file" },
-            outputPath: { type: "string", description: "Path for output image file (.png or .bmp)" },
-            width: { type: "number", description: "Image width in pixels (default 2048)" },
-            height: { type: "number", description: "Image height in pixels (default 1536)" }
+            outputPath: { type: "string", description: "Absolute path for the output image (.png, .jpg or .jpeg)" },
+            width: { type: "number", description: "Requested width in pixels (default 1920)" },
+            height: { type: "number", description: "Requested height in pixels (default 1080)" },
+            paperSize: { type: "string", description: "Exact plotter media instead of width/height, e.g. 'QHD (2560.00 x 1440.00 Pixels)'" },
+            plotStyle: { type: "string", description: "Plot style table (default monochrome.ctb)" }
           },
           required: ["drawingPath", "outputPath"]
         }
       },
       {
         name: "batch_export",
-        description: "Batch exports multiple DWG files to PDF, DXF, or image format using accoreconsole.",
+        description: "Batch exports multiple DWG files to PDF, DXF, PNG or JPG using accoreconsole (same behaviour and options as export_to_pdf / export_to_dxf / export_to_image; each output is verified).",
         inputSchema: {
           type: "object",
           properties: {
@@ -1085,7 +1051,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               items: { type: "object", properties: { drawingPath: { type: "string" }, outputPath: { type: "string" } }, required: ["drawingPath", "outputPath"] },
               description: "Array of {drawingPath, outputPath} pairs"
             },
-            format: { type: "string", enum: ["pdf", "dxf", "png"], description: "Output format (default pdf)" }
+            format: { type: "string", enum: ["pdf", "dxf", "png", "jpg"], description: "Output format (default pdf)" },
+            paperSize: { type: "string", description: "PDF/image paper (see export_to_pdf / export_to_image)" },
+            orientation: { type: "string", enum: ["landscape", "portrait"] },
+            version: { type: "string", enum: ["R12", "2000", "2004", "2007", "2010", "2013", "2018"], description: "DXF version" }
           },
           required: ["drawings"]
         }
@@ -1185,24 +1154,32 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       throw new McpError(ErrorCode.InvalidParams, `File not found: ${drawingPath} or ${scriptPath}`);
     }
 
-    const command = `"${AUTOCAD_CONSOLE_PATH}" /i "${drawingPath}" /s "${scriptPath}"`;
-    console.error(`Executing: ${command}`);
+    console.error(`Executing: "${AUTOCAD_CONSOLE_PATH}" /i "${drawingPath}" /s "${scriptPath}"`);
 
+    // spawn without a shell: paths are passed as arguments (no quoting/injection issues) and the
+    // process tree is killed on timeout instead of being left running in the background.
     try {
-      const { stdout, stderr } = await execAsync(command, {
-        timeout: timeoutSec * 1000,
-        encoding: "buffer",
-        maxBuffer: 20 * 1024 * 1024
-      });
-      const cleanStdout = cleanAutoCADOutput(decodeAutoCADOutput(stdout));
-      const cleanStderr = cleanAutoCADOutput(decodeAutoCADOutput(stderr));
-      const summary = summarizeExecution(cleanStdout, cleanStderr, false);
-      return { content: [{ type: "text", text: `Execution Completed.\n${summary}\n\nSTDOUT:\n${cleanStdout || "(no output)"}\n\nSTDERR:\n${cleanStderr || "(no output)"}` }] };
+      const run = await spawnConsole(["/i", drawingPath, "/s", scriptPath], { timeoutMs: timeoutSec * 1000 });
+      const failed = run.timedOut || (run.exitCode !== 0 && run.exitCode !== null);
+      const summary = summarizeExecution(run.stdout, run.stderr, failed || run.problems.length > 0);
+      const header = failed
+        ? `Execution failed (exit code ${run.exitCode}${run.timedOut ? `, killed after ${timeoutSec}s timeout: a command was probably left waiting for input` : ""}).`
+        : "Execution Completed.";
+      return {
+        content: [{
+          type: "text",
+          text: [
+            header,
+            summary,
+            run.problems.length ? `Problems:\n  ${run.problems.join("\n  ")}` : "",
+            `\nSTDOUT:\n${run.stdout || "(no output)"}`,
+            `\nSTDERR:\n${run.stderr || "(no output)"}`,
+          ].filter(Boolean).join("\n"),
+        }],
+        ...(failed ? { isError: true } : {}),
+      };
     } catch (error: any) {
-      const cleanStdout = cleanAutoCADOutput(decodeAutoCADOutput(error.stdout));
-      const cleanStderr = cleanAutoCADOutput(decodeAutoCADOutput(error.stderr));
-      const summary = summarizeExecution(cleanStdout, cleanStderr, true);
-      return { content: [{ type: "text", text: `Error executing script: ${error.message}\n${summary}\n\nSTDOUT:\n${cleanStdout || "(no output)"}\n\nSTDERR:\n${cleanStderr || "(no output)"}` }], isError: true };
+      return { content: [{ type: "text", text: `Error starting accoreconsole (${AUTOCAD_CONSOLE_PATH}): ${error.message}` }], isError: true };
     }
   }
 
@@ -1223,162 +1200,60 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   // ── Export tools (headless via accoreconsole) ────────────────
-  if (name === "export_to_pdf") {
-    const drawingPath = String(args.drawingPath);
-    const outputPath = String(args.outputPath);
-    const paperSize = args.paperSize || "ISO_A4_(210.00_x_297.00_MM)";
+  // Every export: runs on a temp COPY of the DWG, deletes its .scr afterwards, checks that the
+  // output file exists and is not empty, and returns the console output when it fails.
+  if (name === "export_to_pdf" || name === "export_to_dxf" || name === "export_to_image") {
+    const drawingPath = requireString(args, "drawingPath");
+    const outputPath = requireString(args, "outputPath");
+    await assertReadable(drawingPath);
+    await assertOutputFolder(outputPath);
 
-    try { await fs.access(drawingPath); } catch {
-      throw new McpError(ErrorCode.InvalidParams, `Drawing not found: ${drawingPath}`);
+    const job = buildExportJob(name, outputPath, args);
+    const outcome = await runExportJob(drawingPath, outputPath, job.script);
+    if (!outcome.ok) {
+      return { content: [{ type: "text", text: outcome.text }], isError: true };
     }
-
-    // Create a temporary script that plots to PDF
-    const scrContent = [
-      `._-PLOT`,
-      `Y`,              // Detailed plot config? Yes
-      `Model`,          // Layout name
-      `DWG To PDF.pc3`, // Plotter
-      paperSize,
-      `Millimeters`,    // Paper units
-      `Landscape`,      // Orientation
-      `N`,              // Plot upside down? No
-      `E`,              // Plot area: Extents
-      `F`,              // Fit to paper
-      `C`,              // Center: Center
-      `Y`,              // Plot with plot styles? Yes
-      `acad.ctb`,       // Plot style table
-      `Y`,              // Plot with lineweights? Yes
-      `N`,              // Scale lineweights? No
-      `N`,              // Plot stamp? No
-      `Y`,              // Save changes? Yes
-      `"${outputPath.replace(/\\/g, "/")}"`,
-      `Y`,              // Proceed? Yes
-      ``
-    ].join("\n");
-
-    const scrPath = path.join(TEMP_DIR, `pdf_export_${Date.now()}.scr`);
-    await fs.mkdir(TEMP_DIR, { recursive: true });
-    await fs.writeFile(scrPath, scrContent, "utf-8");
-
-    const command = `"${AUTOCAD_CONSOLE_PATH}" /i "${drawingPath}" /s "${scrPath}"`;
-    try {
-      const { stdout, stderr } = await execAsync(command, { timeout: 120_000, encoding: "buffer", maxBuffer: 20 * 1024 * 1024 });
-      const out = cleanAutoCADOutput(decodeAutoCADOutput(stdout));
-      const err = cleanAutoCADOutput(decodeAutoCADOutput(stderr));
-      return { content: [{ type: "text", text: `PDF Export complete.\nOutput: ${outputPath}\n\n${out}\n${err}` }] };
-    } catch (error: any) {
-      return { content: [{ type: "text", text: `PDF Export failed: ${error.message}` }], isError: true };
-    }
-  }
-
-  if (name === "export_to_dxf") {
-    const drawingPath = String(args.drawingPath);
-    const outputPath = String(args.outputPath);
-    const version = args.version || "2018";
-
-    try { await fs.access(drawingPath); } catch {
-      throw new McpError(ErrorCode.InvalidParams, `Drawing not found: ${drawingPath}`);
-    }
-
-    const versionMap: Record<string, string> = {
-      "R12": "12", "2000": "2000", "2004": "2004", "2007": "2007",
-      "2010": "2010", "2013": "2013", "2018": "2018"
-    };
-    const dxfVer = versionMap[version] || "2018";
-
-    const scrContent = `._DXFOUT\n"${outputPath.replace(/\\/g, "/")}"\nV\nR${dxfVer}\n16\n\n`;
-    const scrPath = path.join(TEMP_DIR, `dxf_export_${Date.now()}.scr`);
-    await fs.mkdir(TEMP_DIR, { recursive: true });
-    await fs.writeFile(scrPath, scrContent, "utf-8");
-
-    const command = `"${AUTOCAD_CONSOLE_PATH}" /i "${drawingPath}" /s "${scrPath}"`;
-    try {
-      const { stdout, stderr } = await execAsync(command, { timeout: 120_000, encoding: "buffer", maxBuffer: 20 * 1024 * 1024 });
-      const out = cleanAutoCADOutput(decodeAutoCADOutput(stdout));
-      const err = cleanAutoCADOutput(decodeAutoCADOutput(stderr));
-      return { content: [{ type: "text", text: `DXF Export complete.\nOutput: ${outputPath}\n\n${out}\n${err}` }] };
-    } catch (error: any) {
-      return { content: [{ type: "text", text: `DXF Export failed: ${error.message}` }], isError: true };
-    }
-  }
-
-  // ── Export to image (headless via accoreconsole) ──────────────
-  if (name === "export_to_image") {
-    const drawingPath = String(args.drawingPath);
-    const outputPath = String(args.outputPath);
-    const width = Number(args.width) || 2048;
-    const height = Number(args.height) || 1536;
-
-    try { await fs.access(drawingPath); } catch {
-      throw new McpError(ErrorCode.InvalidParams, `Drawing not found: ${drawingPath}`);
-    }
-
-    const ext = path.extname(outputPath).toLowerCase();
-    const exportCmd = ext === ".bmp" ? "BMPOUT" : "PNGOUT";
-
-    const scrContent = [
-      `._ZOOM E`,
-      `(setvar "BACKGROUNDPLOT" 0)`,
-      `._${exportCmd}`,
-      `"${outputPath.replace(/\\/g, "/")}"`,
-      ``
-    ].join("\n");
-
-    const scrPath = path.join(TEMP_DIR, `img_export_${Date.now()}.scr`);
-    await fs.mkdir(TEMP_DIR, { recursive: true });
-    await fs.writeFile(scrPath, scrContent, "utf-8");
-
-    const command = `"${AUTOCAD_CONSOLE_PATH}" /i "${drawingPath}" /s "${scrPath}"`;
-    try {
-      const { stdout, stderr } = await execAsync(command, { timeout: 120_000, encoding: "buffer", maxBuffer: 20 * 1024 * 1024 });
-      const out = cleanAutoCADOutput(decodeAutoCADOutput(stdout));
-      const err = cleanAutoCADOutput(decodeAutoCADOutput(stderr));
-      return { content: [{ type: "text", text: `Image Export complete.\nOutput: ${outputPath}\n\n${out}\n${err}` }] };
-    } catch (error: any) {
-      return { content: [{ type: "text", text: `Image Export failed: ${error.message}` }], isError: true };
-    }
+    return { content: [{ type: "text", text: `${job.label} complete.\nOutput: ${outputPath} (${outcome.bytes} bytes)${job.note ? `\n${job.note}` : ""}` }] };
   }
 
   // ── Batch export ─────────────────────────────────────────────
   if (name === "batch_export") {
     const drawings = args.drawings as Array<{ drawingPath: string; outputPath: string }>;
-    const format = String(args.format || "pdf");
+    const format = String(args.format || "pdf").toLowerCase();
+    const tool = format === "dxf" ? "export_to_dxf" : format === "png" || format === "jpg" ? "export_to_image" : format === "pdf" ? "export_to_pdf" : "";
 
-    if (!drawings || drawings.length === 0) {
+    if (!Array.isArray(drawings) || drawings.length === 0) {
       throw new McpError(ErrorCode.InvalidParams, "drawings array is required and must not be empty");
     }
+    if (!tool) throw new McpError(ErrorCode.InvalidParams, `Unsupported format '${format}' (pdf, dxf, png, jpg)`);
 
     const results: string[] = [];
+    let failures = 0;
     for (const item of drawings) {
+      const label = path.basename(String(item?.drawingPath ?? "?"));
       try {
-        let scrContent: string;
-        if (format === "dxf") {
-          scrContent = `._DXFOUT\n"${item.outputPath.replace(/\\/g, "/")}"\nV\nR2018\n16\n\n`;
-        } else if (format === "png") {
-          scrContent = `._ZOOM E\n._PNGOUT\n"${item.outputPath.replace(/\\/g, "/")}"\n\n`;
+        const drawingPath = requireString(item as Record<string, any>, "drawingPath");
+        const outputPath = requireString(item as Record<string, any>, "outputPath");
+        await assertReadable(drawingPath);
+        await assertOutputFolder(outputPath);
+        const job = buildExportJob(tool, outputPath, { ...args, ...item });
+        const outcome = await runExportJob(drawingPath, outputPath, job.script);
+        if (outcome.ok) {
+          results.push(`OK   ${label} → ${outputPath} (${outcome.bytes} bytes)`);
         } else {
-          // PDF
-          scrContent = [
-            `._-PLOT`, `Y`, `Model`, `DWG To PDF.pc3`,
-            `ISO_A4_(210.00_x_297.00_MM)`, `Millimeters`, `Landscape`,
-            `N`, `E`, `F`, `C`, `Y`, `acad.ctb`, `Y`, `N`, `N`, `Y`,
-            `"${item.outputPath.replace(/\\/g, "/")}"`, `Y`, ``
-          ].join("\n");
+          failures++;
+          results.push(`FAIL ${label}:\n${outcome.text.split("\n").map(l => "     " + l).join("\n")}`);
         }
-
-        const scrPath = path.join(TEMP_DIR, `batch_${Date.now()}_${path.basename(item.drawingPath, ".dwg")}.scr`);
-        await fs.mkdir(TEMP_DIR, { recursive: true });
-        await fs.writeFile(scrPath, scrContent, "utf-8");
-
-        const command = `"${AUTOCAD_CONSOLE_PATH}" /i "${item.drawingPath}" /s "${scrPath}"`;
-        await execAsync(command, { timeout: 120_000, encoding: "buffer", maxBuffer: 20 * 1024 * 1024 });
-        results.push(`✅ ${path.basename(item.drawingPath)} → ${path.basename(item.outputPath)}`);
       } catch (error: any) {
-        results.push(`❌ ${path.basename(item.drawingPath)}: ${error.message}`);
+        failures++;
+        results.push(`FAIL ${label}: ${error.message}`);
       }
     }
 
-    return { content: [{ type: "text", text: `Batch Export (${format.toUpperCase()}):\n${results.join("\n")}` }] };
+    return {
+      content: [{ type: "text", text: `Batch Export (${format.toUpperCase()}): ${drawings.length - failures}/${drawings.length} OK\n${results.join("\n")}` }],
+      ...(failures > 0 ? { isError: failures === drawings.length } : {}),
+    };
   }
 
   // ── Validation tools ─────────────────────────────────────────
@@ -1505,6 +1380,124 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   throw new McpError(ErrorCode.MethodNotFound, `Tool not found: ${name}`);
 });
 
+// ── Helpers for the headless export tools ────────────────────────
+function requireString(args: Record<string, any>, key: string): string {
+  const v = args?.[key];
+  if (typeof v !== "string" || !v.trim()) {
+    throw new McpError(ErrorCode.InvalidParams, `Missing required argument '${key}'`);
+  }
+  return v.trim();
+}
+
+async function assertReadable(p: string): Promise<void> {
+  try { await fs.access(p); } catch {
+    throw new McpError(ErrorCode.InvalidParams, `Drawing not found: ${p}`);
+  }
+}
+
+async function assertOutputFolder(outputPath: string): Promise<void> {
+  if (!path.isAbsolute(outputPath)) {
+    throw new McpError(ErrorCode.InvalidParams, `outputPath must be absolute: ${outputPath}`);
+  }
+  try { await fs.access(path.dirname(outputPath)); } catch {
+    throw new McpError(ErrorCode.InvalidParams, `Output folder does not exist: ${path.dirname(outputPath)}`);
+  }
+}
+
+interface ExportJob {
+  label: string;
+  note?: string;
+  /** Builds the script for a given plot/DXF target file. */
+  script: (target: string) => string;
+}
+
+function buildExportJob(tool: string, outputPath: string, args: Record<string, any>): ExportJob {
+  const ext = path.extname(outputPath).toLowerCase();
+
+  if (tool === "export_to_pdf") {
+    if (ext !== ".pdf") throw new McpError(ErrorCode.InvalidParams, "outputPath must end in .pdf");
+    const orientation = String(args.orientation ?? "landscape").toLowerCase() === "portrait" ? "portrait" : "landscape";
+    const paperSize = typeof args.paperSize === "string" && args.paperSize.trim() ? args.paperSize.trim() : "ISO_A4_(210.00_x_297.00_MM)";
+    const plotter = typeof args.plotter === "string" && args.plotter.trim() ? args.plotter.trim() : "DWG To PDF.pc3";
+    const plotStyle = typeof args.plotStyle === "string" && args.plotStyle.trim() ? args.plotStyle.trim() : "monochrome.ctb";
+    return {
+      label: "PDF Export",
+      note: `Plotter: ${plotter}, paper: ${paperSize}, ${orientation}, style: ${plotStyle}, area: extents, scale: fit.`,
+      script: target => buildModelPlotScript({ outputPath: target, plotter, paperSize, orientation, plotStyle, units: "mm" }),
+    };
+  }
+
+  if (tool === "export_to_dxf") {
+    if (ext !== ".dxf") throw new McpError(ErrorCode.InvalidParams, "outputPath must end in .dxf");
+    const version = String(args.version ?? "2018");
+    if (!(DXF_VERSIONS as readonly string[]).includes(version)) {
+      throw new McpError(ErrorCode.InvalidParams, `version must be one of ${DXF_VERSIONS.join(", ")}`);
+    }
+    return { label: "DXF Export", note: `DXF version ${version}.`, script: target => buildDxfScript(target, version) };
+  }
+
+  // export_to_image: -PLOT to the PublishToWeb raster plotters (PNGOUT/BMPOUT need a graphics
+  // context and object selection and do nothing in accoreconsole).
+  const plotter = rasterPlotterFor(outputPath);
+  if (!plotter) {
+    throw new McpError(ErrorCode.InvalidParams, "outputPath must end in .png, .jpg or .jpeg (BMP is not available headless)");
+  }
+  let paper: string;
+  let w: number, h: number;
+  if (typeof args.paperSize === "string" && args.paperSize.trim()) {
+    paper = args.paperSize.trim();
+    const m = /\(([\d.]+)\s*x\s*([\d.]+)/i.exec(paper);
+    w = m ? Number(m[1]) : 1920; h = m ? Number(m[2]) : 1080;
+  } else {
+    const reqW = Number(args.width) > 0 ? Number(args.width) : 1920;
+    const reqH = Number(args.height) > 0 ? Number(args.height) : 1080;
+    const media = pickRasterMedia(reqW, reqH);
+    paper = media.name; w = media.w; h = media.h;
+  }
+  const plotStyle = typeof args.plotStyle === "string" && args.plotStyle.trim() ? args.plotStyle.trim() : "monochrome.ctb";
+  // Verified: on portrait media "Portrait" keeps the drawing upright, "Landscape" rotates it.
+  const orientation = h > w ? "portrait" : "landscape";
+  return {
+    label: "Image Export",
+    note: `Image size ${w} x ${h} px (media "${paper}", the predefined size closest to the request).`,
+    script: target => buildModelPlotScript({ outputPath: target, plotter, paperSize: paper, orientation, plotStyle, units: null }),
+  };
+}
+
+/**
+ * Runs one export: the plot/DXF goes to a temp file first and is moved to outputPath only when it
+ * exists and is non-empty, so a failed run never leaves (or destroys) a file at outputPath.
+ */
+async function runExportJob(
+  drawingPath: string,
+  outputPath: string,
+  makeScript: (target: string) => string
+): Promise<{ ok: true; bytes: number } | { ok: false; text: string }> {
+  await fs.mkdir(TEMP_DIR, { recursive: true });
+  const target = path.join(TEMP_DIR, `out_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${path.extname(outputPath)}`);
+  let run: ConsoleRunResult;
+  try {
+    run = await runScriptOnCopy(drawingPath, makeScript(target), { timeoutMs: EXPORT_TIMEOUT_MS, tempDir: TEMP_DIR });
+  } catch (error: any) {
+    await fs.rm(target, { force: true }).catch(() => {});
+    return { ok: false, text: `Could not start accoreconsole (${AUTOCAD_CONSOLE_PATH}): ${error.message}` };
+  }
+
+  const bytes = await fileSize(target);
+  if (bytes <= 0) {
+    await fs.rm(target, { force: true }).catch(() => {});
+    return { ok: false, text: describeFailure("Export", run, "The output file was not created (or is empty).") };
+  }
+  try {
+    await fs.copyFile(target, outputPath);
+  } catch (error: any) {
+    return { ok: false, text: `Export produced a file but it could not be written to ${outputPath}: ${error.message} (is it open in another program?)` };
+  } finally {
+    await fs.rm(target, { force: true }).catch(() => {});
+  }
+  return { ok: true, bytes: await fileSize(outputPath) };
+}
+
 // ── generate_house_plan handler ────────────────────────────────
 async function handleGenerateHousePlan(args: Record<string, unknown>) {
   const description = String(args.description ?? "");
@@ -1553,35 +1546,31 @@ async function handleGenerateHousePlan(args: Record<string, unknown>) {
 
   const executionLog: string[] = [];
   let dwgGenerated = false;
+  let viaPlugin = false;
 
   // 7a. Try live plugin first (run_lsp_script command)
   try {
     await sendAutoCADCommand("run_lsp_script", { lspPath });
-    dwgGenerated = true;
-    executionLog.push("Generated via live AutoCAD plugin.");
+    viaPlugin = true;
+    executionLog.push("Queued in the live AutoCAD session (run_lsp_script). The LISP runs after this response; the DWG appears when it finishes.");
   } catch (pluginErr: any) {
     executionLog.push(`Plugin unavailable: ${pluginErr?.message ?? pluginErr}. Falling back to accoreconsole.`);
 
     // 7b. Headless via accoreconsole
-    const command = `"${AUTOCAD_CONSOLE_PATH}" /i "${baseDwg}" /s "${scrPath}"`;
-    console.error(`[generate_house_plan] Running: ${command}`);
+    console.error(`[generate_house_plan] Running: "${AUTOCAD_CONSOLE_PATH}" /i "${baseDwg}" /s "${scrPath}"`);
     try {
-      const { stdout, stderr } = await execAsync(command, {
-        timeout: 120_000,
-        encoding: "buffer",
-        maxBuffer: 20 * 1024 * 1024,
-      });
-      const cleanStdout = cleanAutoCADOutput(decodeAutoCADOutput(stdout));
-      const cleanStderr = cleanAutoCADOutput(decodeAutoCADOutput(stderr));
-      const summary = summarizeExecution(cleanStdout, cleanStderr, false);
-      executionLog.push(`accoreconsole: ${summary}`);
-      dwgGenerated = true;
+      const run = await spawnConsole(["/i", baseDwg, "/s", scrPath], { timeoutMs: 120_000 });
+      const failed = run.timedOut || (run.exitCode !== 0 && run.exitCode !== null);
+      executionLog.push(`accoreconsole: ${summarizeExecution(run.stdout, run.stderr, failed)}`);
+      if (failed) {
+        executionLog.push(`accoreconsole exit code ${run.exitCode}${run.timedOut ? " (timeout)" : ""}`);
+        if (run.stdout) executionLog.push(`stdout: ${run.stdout}`);
+        if (run.stderr) executionLog.push(`stderr: ${run.stderr}`);
+      } else {
+        dwgGenerated = true;
+      }
     } catch (execErr: any) {
-      const cleanStdout = cleanAutoCADOutput(decodeAutoCADOutput(execErr.stdout));
-      const cleanStderr = cleanAutoCADOutput(decodeAutoCADOutput(execErr.stderr));
       executionLog.push(`accoreconsole error: ${execErr.message}`);
-      if (cleanStdout) executionLog.push(`stdout: ${cleanStdout}`);
-      if (cleanStderr) executionLog.push(`stderr: ${cleanStderr}`);
       // Continue — DWG might still have been written before the error
     }
   }
@@ -1603,9 +1592,9 @@ async function handleGenerateHousePlan(args: Record<string, unknown>) {
         // Build a scr that opens the generated DWG and runs extract_context
         const extractContent = `(load "${lspPath.replace(/\\/g, "/")}")(load "${extractLsp.replace(/\\/g, "/")}")\n`;
         await fs.writeFile(extractScr, extractContent, "utf-8");
-        await execAsync(`"${AUTOCAD_CONSOLE_PATH}" /i "${outputPath}" /s "${extractScr}"`, {
-          timeout: 90_000, encoding: "buffer", maxBuffer: 10 * 1024 * 1024,
-        }).catch(e => console.error("[generate_house_plan] extract_context failed:", e.message));
+        await spawnConsole(["/i", outputPath, "/s", extractScr], { timeoutMs: 90_000 })
+          .catch(e => console.error("[generate_house_plan] extract_context failed:", e.message))
+          .finally(() => fs.rm(extractScr, { force: true }).catch(() => {}));
       }
 
       // Run Python semantic pipeline
@@ -1641,7 +1630,7 @@ async function handleGenerateHousePlan(args: Record<string, unknown>) {
     `**Lot:** ${spec.lot_width}m × ${spec.lot_depth}m`,
     `**Rooms:** ${layout.rooms.length} (${layout.doors.length} doors, ${layout.windows.length} windows)`,
     `**Output DWG:** ${outputPath}`,
-    `**Status:** ${dwgExists ? "✅ DWG created" : "⚠️ DWG not confirmed (check accoreconsole output)"}`,
+    `**Status:** ${dwgExists ? "✅ DWG created" : viaPlugin ? "⏳ Queued in AutoCAD — verify the DWG once the LISP finishes" : dwgGenerated ? "⚠️ accoreconsole finished but the DWG was not found" : "⚠️ DWG not confirmed (check accoreconsole output)"}`,
     ``,
     `### Room Layout`,
     roomSummary,
