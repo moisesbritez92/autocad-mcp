@@ -63,9 +63,10 @@ Manual fallback, if AutoCAD autoload is disabled:
 3. Select:
 
 ```text
-%APPDATA%\Autodesk\ApplicationPlugins\AutoCAD.MCP.Plugin.bundle\Contents\Windows\AutoCAD.MCP.Plugin.dll
+C:\Users\<you>\AppData\Roaming\Autodesk\ApplicationPlugins\AutoCAD.MCP.Plugin.bundle\Contents\Windows\AutoCAD.MCP.Plugin.dll
 ```
 
+Type the full path: NETLOAD does not expand environment variables such as `%APPDATA%`. `install-plugin.ps1` prints the exact path at the end ("Manual fallback").
 (Not `autocad-plugin\bin\Release\…`: that copy is versioned and may be outdated. .NET cannot unload a loaded plugin, so restart AutoCAD before loading a new build.)
 
 4. Wait for: `[MCP] Server listening on http://localhost:12345/`.
