@@ -147,5 +147,60 @@ Throws<ToolArgumentException>(() => ArgReader.RequireDouble(Args(("x", "")), "x"
     Throws<ToolArgumentException>(() => CommandTokenizer.Tokenize("ZOOM \"E"), "unbalanced quote throws");
 }
 
+// ── 7. Viewport scales ─────────────────────────────────────────────────────────
+{
+    var (n, d) = ScaleMath.Parse("1:500");
+    Check(n == 1 && d == 500, "parse 1:500");
+    Check(ScaleMath.Parse(" 1/250 ").den == 250, "parse 1/250");
+    Check(ScaleMath.Parse("2:1").num == 2, "parse 2:1");
+    Throws<ToolArgumentException>(() => ScaleMath.Parse("500"), "bare number rejected");
+    Throws<ToolArgumentException>(() => ScaleMath.Parse("1:0"), "zero denominator rejected");
+    Throws<ToolArgumentException>(() => ScaleMath.Parse("a:b"), "text rejected");
+
+    // 1:500 in metres → 2 mm of paper per metre; the UTM polygon (69.31 x 62.71 m) → 138.62 x 125.42 mm,
+    // the "Effective plotting area" accoreconsole reported for the same plot.
+    double cs = ScaleMath.CustomScale(1, 500, ScaleMath.MmPerUnit("m"));
+    Check(Near(cs, 2), "1:500 in metres → CustomScale 2");
+    Check(Near(ScaleMath.CustomScale(1, 50, ScaleMath.MmPerUnit("mm")), 0.02), "1:50 in mm → 0.02");
+    Check(Near(ScaleMath.CustomScale(1, 100, ScaleMath.MmPerUnit("cm")), 0.1), "1:100 in cm → 0.1");
+    Check(ScaleMath.Format(2, 1000) == "1:500", $"format 1:500 (got {ScaleMath.Format(2, 1000)})");
+    Check(ScaleMath.Format(0.02, 1) == "1:50", "format 1:50 in mm");
+    Check(ScaleMath.Format(2, 1) == "2:1", "format 2:1");
+    Check(ScaleMath.Format(1000.0 / 333.3333333, 1000) == "1:333.3", $"format keeps 4 significant digits (got {ScaleMath.Format(1000.0 / 333.3333333, 1000)})");
+    Check(ScaleMath.UnitsFromInsunits(6) == "m" && ScaleMath.UnitsFromInsunits(4) == "mm" && ScaleMath.UnitsFromInsunits(0) == null, "INSUNITS mapping");
+    Throws<ToolArgumentException>(() => ScaleMath.MmPerUnit("yards"), "unknown units rejected");
+
+    // auto: the polygon in a 400 x 277 mm viewport → 1:250 (277 mm / 62.71 m = 4.4 mm per m → 1:227 needed, next standard up)
+    double den = ScaleMath.ChooseStandard(69.31, 62.71, 400, 277, 1000);
+    Check(den == 250, $"auto scale picks 1:250 (got 1:{den})");
+    Check(ScaleMath.ChooseStandard(69.31, 62.71, 138.62, 125.42, 1000) == 500, "exact fit at 1:500 is accepted");
+    Throws<ToolArgumentException>(() => ScaleMath.ChooseStandard(1e9, 1e9, 10, 10, 1000), "too big for any scale");
+}
+
+// ── 8. Sheet geometry ──────────────────────────────────────────────────────────
+{
+    Check(SheetMath.RotationFor(420, 297, landscape: true) == 0, "A3 media landscape → 0°");
+    Check(SheetMath.RotationFor(420, 297, landscape: false) == 90, "A3 media portrait → 90°");
+    Check(SheetMath.RotationFor(210, 297, landscape: true) == 90, "A4 media (portrait) landscape → 90°");
+    Check(SheetMath.RotationFor(210, 297, landscape: false) == 0, "A4 media portrait → 0°");
+
+    // A4 with DWG To PDF margins: accoreconsole reported a 200 x 263 mm printable area in portrait.
+    var (pw, ph) = SheetMath.PrintableSize(210, 297, 5, 17, 5, 17, 0);
+    Check(Near(pw, 200) && Near(ph, 263), "A4 portrait printable 200 x 263");
+    var (lw, lh) = SheetMath.PrintableSize(210, 297, 5, 17, 5, 17, 90);
+    Check(Near(lw, 263) && Near(lh, 200), "A4 rotated 90° → 263 x 200");
+
+    // size from the model area, centred in the printable area
+    var (x, y, w, h) = SheetMath.PlaceViewport(null, null, null, null, 69.31, 62.71, 2, 420, 297);
+    Check(Near(w, 138.62) && Near(h, 125.42), "viewport size = model area x scale");
+    Check(Near(x, (420 - 138.62) / 2) && Near(y, (297 - 125.42) / 2), "viewport centred");
+    var p2 = SheetMath.PlaceViewport(20, 30, 100, 80, null, null, 2, 420, 297);
+    Check(p2 == (20, 30, 100, 80), "explicit placement kept");
+    Throws<ToolArgumentException>(() => SheetMath.PlaceViewport(null, null, null, null, null, null, 2, 420, 297), "no size and no model area");
+    Throws<ToolArgumentException>(() => SheetMath.PlaceViewport(10, null, 50, 50, null, null, 2, 420, 297), "paperX without paperY");
+    Check(SheetMath.OutsidePrintable(300, 10, 200, 100, 420, 297), "viewport past the right edge is detected");
+    Check(!SheetMath.OutsidePrintable(0, 0, 420, 297, 420, 297), "viewport filling the sheet is inside");
+}
+
 Console.WriteLine($"{passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

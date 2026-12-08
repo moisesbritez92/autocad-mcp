@@ -92,6 +92,13 @@ namespace AutoCAD.MCP.Plugin
                 case "createblockdefinition":   return CreateBlockDefinition(request.Args);
                 case "purgedrawing":             return PurgeDrawing(request.Args);
 
+                // ── Layouts / paper space ─────────────
+                case "createlayout":             return CreateLayout(request.Args);
+                case "addviewport":              return AddViewport(request.Args);
+                case "listlayouts":              return ListLayouts();
+                case "setcurrentlayout":         return SetCurrentLayout(request.Args);
+                case "deletelayout":             return DeleteLayout(request.Args);
+
                 default:
                     throw new ArgumentException($"Unknown command: {request.Command}");
             }
@@ -1978,6 +1985,482 @@ namespace AutoCAD.MCP.Plugin
                 tr.Commit();
                 return new { status = "success", message = $"Current layer set to '{name}'" };
             }
+        }
+
+        // ═══════════════════════════════════════════════════════════════════
+        //  LAYOUTS / PAPER SPACE
+        //  Paper-space units are mm. The origin (0,0) is the lower-left corner of the
+        //  printable area (plot offset 0,0 relative to the printable area).
+        // ═══════════════════════════════════════════════════════════════════
+
+        private static readonly char[] InvalidLayoutChars = "<>/\\\":;?*|,=`".ToCharArray();
+
+        private static ObjectId FindLayoutId(Transaction tr, Database db, string name)
+        {
+            var dict = (DBDictionary)tr.GetObject(db.LayoutDictionaryId, OpenMode.ForRead);
+            foreach (DBDictionaryEntry e in dict)
+                if (string.Equals(e.Key, name, StringComparison.OrdinalIgnoreCase)) return e.Value;
+            return ObjectId.Null;
+        }
+
+        private static List<string> LayoutNames(Transaction tr, Database db)
+        {
+            var dict = (DBDictionary)tr.GetObject(db.LayoutDictionaryId, OpenMode.ForRead);
+            var list = new List<(int order, string name)>();
+            foreach (DBDictionaryEntry e in dict)
+                list.Add((((Layout)tr.GetObject(e.Value, OpenMode.ForRead)).TabOrder, e.Key));
+            return list.OrderBy(t => t.order).Select(t => t.name).ToList();
+        }
+
+        private static Layout OpenPaperLayout(Transaction tr, Database db, string name, OpenMode mode)
+        {
+            var id = FindLayoutId(tr, db, name);
+            if (id.IsNull)
+                throw new ToolArgumentException($"Layout '{name}' not found. Layouts: {string.Join(", ", LayoutNames(tr, db))}.");
+            var lay = (Layout)tr.GetObject(id, mode);
+            if (lay.ModelType) throw new ToolArgumentException("'Model' is model space, not a paper layout.");
+            return lay;
+        }
+
+        /// <summary>Viewports of a layout; the first one in the block is the overall paper-space viewport.</summary>
+        private static (ObjectId overall, List<ObjectId> user) LayoutViewports(Transaction tr, Layout lay)
+        {
+            var btr = (BlockTableRecord)tr.GetObject(lay.BlockTableRecordId, OpenMode.ForRead);
+            var all = new List<ObjectId>();
+            foreach (ObjectId id in btr)
+                if (!id.IsErased && id.ObjectClass.IsDerivedFrom(Autodesk.AutoCAD.Runtime.RXObject.GetClass(typeof(Viewport))))
+                    all.Add(id);
+            if (all.Count == 0) return (ObjectId.Null, all);
+            return (all[0], all.Skip(1).ToList());
+        }
+
+        private static (double width, double height) Printable(PlotSettings ps)
+        {
+            var size = ps.PlotPaperSize;
+            var m = ps.PlotPaperMargins;
+            int rot = ps.PlotRotation switch
+            {
+                PlotRotation.Degrees090 => 90, PlotRotation.Degrees180 => 180, PlotRotation.Degrees270 => 270, _ => 0
+            };
+            return SheetMath.PrintableSize(size.X, size.Y, m.MinPoint.X, m.MinPoint.Y, m.MaxPoint.X, m.MaxPoint.Y, rot);
+        }
+
+        private static object SheetInfo(Layout lay)
+        {
+            var (pw, ph) = Printable(lay);
+            bool quarter = lay.PlotRotation == PlotRotation.Degrees090 || lay.PlotRotation == PlotRotation.Degrees270;
+            var size = lay.PlotPaperSize;
+            return new
+            {
+                plotter = lay.PlotConfigurationName,
+                paperSize = lay.CanonicalMediaName,
+                plotStyle = lay.CurrentStyleSheet,
+                rotation = lay.PlotRotation.ToString(),
+                orientation = (quarter ? size.Y >= size.X : size.X >= size.Y) ? "landscape" : "portrait",
+                sheet = new { width = quarter ? size.Y : size.X, height = quarter ? size.X : size.Y },
+                printableArea = new { minX = 0.0, minY = 0.0, maxX = pw, maxY = ph, width = pw, height = ph },
+            };
+        }
+
+        /// <summary>Paper name as canonical ("ISO_full_bleed_A3_(420.00_x_297.00_MM)") or as listed ("ISO full bleed A3 (420.00 x 297.00 MM)").</summary>
+        private static string ResolveMedia(PlotSettingsValidator psv, PlotSettings ps, string requested, string plotter)
+        {
+            var canon = psv.GetCanonicalMediaNameList(ps);
+            string Norm(string s) => s.Replace('_', ' ').Trim().ToLowerInvariant();
+            string want = Norm(requested);
+            var names = new List<string>();
+            for (int i = 0; i < canon.Count; i++)
+            {
+                string c = canon[i];
+                string local = "";
+                try { local = psv.GetLocaleMediaName(ps, i); } catch { /* some devices */ }
+                if (string.Equals(c, requested, StringComparison.OrdinalIgnoreCase) || Norm(c) == want ||
+                    (local != "" && Norm(local) == want))
+                    return c;
+                names.Add(local != "" ? local : c);
+            }
+            var tokens = want.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => t.Length >= 2 && !t.Contains('.')).ToArray();
+            var close = names.Where(n => tokens.Any(t => n.ToLowerInvariant().Contains(t))).Take(15).ToList();
+            throw new ToolArgumentException(
+                $"Paper '{requested}' not available for '{plotter}'. " +
+                (close.Count > 0 ? $"Similar: {string.Join(" | ", close)}" : $"Some available: {string.Join(" | ", names.Take(15))}"));
+        }
+
+        private object CreateLayout(Dictionary<string, object>? args)
+        {
+            string name = ReqString(args, "name").Trim();
+            if (name.Length == 0 || name.Length > 255 || name.IndexOfAny(InvalidLayoutChars) >= 0)
+                throw new ToolArgumentException($"Invalid layout name '{name}' (no < > / \\ \" : ; ? * | , = `).");
+            if (string.Equals(name, "Model", StringComparison.OrdinalIgnoreCase))
+                throw new ToolArgumentException("'Model' is reserved for model space.");
+
+            string plotter = GetString(args, "plotter", "DWG To PDF.pc3").Trim();
+            string paper = GetString(args, "paperSize", "ISO full bleed A3 (420.00 x 297.00 MM)").Trim();
+            string orientation = GetString(args, "orientation", "landscape").Trim().ToLowerInvariant();
+            if (orientation != "landscape" && orientation != "portrait")
+                throw new ToolArgumentException("orientation must be 'landscape' or 'portrait'.");
+            string plotStyle = GetString(args, "plotStyle", "monochrome.ctb").Trim();
+            bool keepDefaultViewport = GetBool(args, "keepDefaultViewport", false);
+            bool border = GetBool(args, "border", false);
+            double borderMargin = GetDouble(args, "borderMargin", 10);
+            string borderLayer = GetString(args, "borderLayer").Trim();
+            bool activate = GetBool(args, "activate", false);
+
+            var db = ActiveDb;
+            var lm = LayoutManager.Current;
+            bool existed;
+            ObjectId layId;
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                layId = FindLayoutId(tr, db, name);
+                existed = !layId.IsNull;
+                if (!string.IsNullOrEmpty(borderLayer)) EnsureLayerExists(tr, db, borderLayer);
+                tr.Commit();
+            }
+            // Validate plotter and paper before creating anything, so a bad argument leaves no empty layout.
+            var psv = PlotSettingsValidator.Current;
+            string media;
+            using (var probe = new PlotSettings(false))
+            {
+                try { psv.SetPlotConfigurationName(probe, plotter, null); }
+                catch (Exception ex) { throw new ToolArgumentException($"Plotter '{plotter}' not available ({ex.Message}). Use e.g. 'DWG To PDF.pc3'."); }
+                psv.RefreshLists(probe);
+                media = ResolveMedia(psv, probe, paper, plotter);
+            }
+
+            if (!existed) layId = lm.CreateLayout(name);
+            try
+            {
+                return ConfigureLayout(db, lm, layId, name, existed, plotter, media, orientation, plotStyle,
+                                       keepDefaultViewport, border, borderMargin, borderLayer, activate);
+            }
+            catch when (!existed)
+            {
+                // Do not leave a half-configured layout behind.
+                try { lm.DeleteLayout(name); } catch { /* best effort */ }
+                throw;
+            }
+        }
+
+        private object ConfigureLayout(Database db, LayoutManager lm, ObjectId layId, string name, bool existed,
+            string plotter, string media, string orientation, string plotStyle,
+            bool keepDefaultViewport, bool border, double borderMargin, string borderLayer, bool activate)
+        {
+            var notes = new List<string>();
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                var lay = (Layout)tr.GetObject(layId, OpenMode.ForWrite);
+                if (!existed)
+                {
+                    // Creates the overall paper-space viewport (and a default one) without switching tabs.
+                    try { lay.Initialize(); }
+                    catch (Exception ex) { notes.Add($"Layout.Initialize failed ({ex.Message}); open the layout tab once if viewports do not show."); }
+                }
+
+                // Each step is named so an AutoCAD error says where it happened.
+                void Step(string what, Action action)
+                {
+                    try { action(); }
+                    catch (Autodesk.AutoCAD.Runtime.Exception ex)
+                    {
+                        throw new InvalidOperationException($"create_layout failed at {what}: {ex.ErrorStatus}", ex);
+                    }
+                }
+
+                var psv = PlotSettingsValidator.Current;
+                using (var ps = new PlotSettings(false))
+                {
+                    Step("CopyFrom(layout)", () => ps.CopyFrom(lay));
+                    Step("SetPlotConfigurationName", () => psv.SetPlotConfigurationName(ps, plotter, null));
+                    Step("RefreshLists", () => psv.RefreshLists(ps));
+                    Step("SetCanonicalMediaName", () => psv.SetCanonicalMediaName(ps, media));
+                    Step("SetPlotPaperUnits", () => psv.SetPlotPaperUnits(ps, PlotPaperUnit.Millimeters));
+                    Step("SetPlotType", () => psv.SetPlotType(ps, Autodesk.AutoCAD.DatabaseServices.PlotType.Layout));
+                    Step("SetUseStandardScale", () => psv.SetUseStandardScale(ps, true));
+                    Step("SetStdScaleType", () => psv.SetStdScaleType(ps, StdScaleType.StdScale1To1));
+                    // No SetPlotCentered: centring is invalid with plot type Layout (eInvalidInput, verified).
+                    Step("SetPlotOrigin", () => psv.SetPlotOrigin(ps, new Point2d(0, 0)));
+                    var size = ps.PlotPaperSize;
+                    Step("SetPlotRotation", () => psv.SetPlotRotation(ps, SheetMath.RotationFor(size.X, size.Y, orientation == "landscape") == 0
+                        ? PlotRotation.Degrees000 : PlotRotation.Degrees090));
+                    if (plotStyle != "" && plotStyle != ".")
+                    {
+                        try { psv.SetCurrentStyleSheet(ps, plotStyle); }
+                        catch (Exception ex) { throw new ToolArgumentException($"Plot style '{plotStyle}' not available ({ex.Message}). Drawings with named plot styles need an .stb file."); }
+                    }
+                    Step("Layout.CopyFrom(settings)", () => lay.CopyFrom(ps));
+                }
+
+                int removed = 0;
+                if (!existed && !keepDefaultViewport)
+                {
+                    foreach (var id in LayoutViewports(tr, lay).user)
+                    {
+                        tr.GetObject(id, OpenMode.ForWrite).Erase();
+                        removed++;
+                    }
+                }
+
+                string? borderHandle = null;
+                if (border)
+                {
+                    var (pw, ph) = Printable(lay);
+                    if (borderMargin < 0 || 2 * borderMargin >= Math.Min(pw, ph))
+                        throw new ToolArgumentException($"borderMargin {borderMargin} does not fit a printable area of {pw:0.##} x {ph:0.##} mm.");
+                    var pl = new Polyline();
+                    pl.AddVertexAt(0, new Point2d(borderMargin, borderMargin), 0, 0, 0);
+                    pl.AddVertexAt(1, new Point2d(pw - borderMargin, borderMargin), 0, 0, 0);
+                    pl.AddVertexAt(2, new Point2d(pw - borderMargin, ph - borderMargin), 0, 0, 0);
+                    pl.AddVertexAt(3, new Point2d(borderMargin, ph - borderMargin), 0, 0, 0);
+                    pl.Closed = true;
+                    if (!string.IsNullOrEmpty(borderLayer)) pl.Layer = borderLayer;
+                    var btr = (BlockTableRecord)tr.GetObject(lay.BlockTableRecordId, OpenMode.ForWrite);
+                    btr.AppendEntity(pl);
+                    tr.AddNewlyCreatedDBObject(pl, true);
+                    borderHandle = pl.Handle.ToString();
+                }
+
+                var info = SheetInfo(lay);
+                tr.Commit();
+
+                if (activate) lm.CurrentLayout = name;
+                if (removed > 0) notes.Add($"Removed {removed} default viewport(s); add your own with add_viewport.");
+                return new
+                {
+                    status = "success",
+                    message = existed ? $"Layout '{name}' updated" : $"Layout '{name}' created",
+                    layout = name,
+                    created = !existed,
+                    sheetSetup = info,
+                    borderHandle,
+                    current = lm.CurrentLayout,
+                    notes,
+                };
+            }
+        }
+
+        private object AddViewport(Dictionary<string, object>? args)
+        {
+            string layoutName = ReqString(args, "layout").Trim();
+            string scaleText = ReqString(args, "scale").Trim();
+            var db = ActiveDb;
+
+            string? units = ArgReader.Has(args, "drawingUnits")
+                ? GetString(args, "drawingUnits").Trim().ToLowerInvariant()
+                : ScaleMath.UnitsFromInsunits((int)db.Insunits);
+            if (units == null)
+                throw new ToolArgumentException($"The drawing has no units (INSUNITS = {(int)db.Insunits}); pass drawingUnits: m, cm, mm, in or ft.");
+            double mmPerUnit = ScaleMath.MmPerUnit(units);
+
+            // Model area to show: a window, a centre, or the model extents.
+            string[] winKeys = { "modelMinX", "modelMinY", "modelMaxX", "modelMaxY" };
+            int winCount = winKeys.Count(k => ArgReader.Has(args, k));
+            if (winCount != 0 && winCount != 4) throw new ToolArgumentException("modelMinX, modelMinY, modelMaxX and modelMaxY must be given together.");
+            bool hasCenter = ArgReader.Has(args, "modelCenterX") || ArgReader.Has(args, "modelCenterY");
+            if (winCount == 4 && hasCenter) throw new ToolArgumentException("Give either the model window (modelMinX…) or modelCenterX/Y, not both.");
+
+            double? modelW = null, modelH = null;
+            double cx, cy;
+            string modelSource;
+            if (winCount == 4)
+            {
+                double x1 = Req(args, "modelMinX"), y1 = Req(args, "modelMinY"), x2 = Req(args, "modelMaxX"), y2 = Req(args, "modelMaxY");
+                if (x2 <= x1 || y2 <= y1) throw new ToolArgumentException("modelMax must be greater than modelMin.");
+                modelW = x2 - x1; modelH = y2 - y1; cx = (x1 + x2) / 2; cy = (y1 + y2) / 2;
+                modelSource = "window";
+            }
+            else if (hasCenter)
+            {
+                cx = Req(args, "modelCenterX"); cy = Req(args, "modelCenterY");
+                modelSource = "center";
+            }
+            else
+            {
+                var acc = ComputeModelSpaceExtents(db);
+                if (!acc.HasValue) throw new ToolArgumentException("Model space is empty: give modelCenterX/Y or a model window.");
+                modelW = acc.MaxX - acc.MinX; modelH = acc.MaxY - acc.MinY;
+                cx = (acc.MinX + acc.MaxX) / 2; cy = (acc.MinY + acc.MaxY) / 2;
+                modelSource = "extents";
+            }
+
+            double? paperX = ArgReader.OptNullableDouble(args, "paperX"), paperY = ArgReader.OptNullableDouble(args, "paperY");
+            double? width = ArgReader.OptNullableDouble(args, "width"), height = ArgReader.OptNullableDouble(args, "height");
+            if (width.HasValue != height.HasValue) throw new ToolArgumentException("width and height must be given together.");
+            double fitMargin = GetDouble(args, "fitMargin", 10);
+            string layer = GetString(args, "layer").Trim();
+            bool lockView = GetBool(args, "locked", true);
+
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                var lay = OpenPaperLayout(tr, db, layoutName, OpenMode.ForRead);
+                if (!string.IsNullOrEmpty(layer)) EnsureLayerExists(tr, db, layer);
+                var (pw, ph) = Printable(lay);
+
+                double cs;
+                if (scaleText.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!modelW.HasValue) throw new ToolArgumentException("scale 'auto' needs a model area (model window or extents), not only a centre.");
+                    double availW = width ?? pw - 2 * fitMargin, availH = height ?? ph - 2 * fitMargin;
+                    cs = ScaleMath.CustomScale(1, ScaleMath.ChooseStandard(modelW.Value, modelH!.Value, availW, availH, mmPerUnit), mmPerUnit);
+                }
+                else
+                {
+                    var (num, den) = ScaleMath.Parse(scaleText);
+                    cs = ScaleMath.CustomScale(num, den, mmPerUnit);
+                }
+
+                var (x, y, w, h) = SheetMath.PlaceViewport(paperX, paperY, width, height, modelW, modelH, cs, pw, ph);
+
+                var btr = (BlockTableRecord)tr.GetObject(lay.BlockTableRecordId, OpenMode.ForWrite);
+                var vp = new Viewport
+                {
+                    CenterPoint = new Point3d(x + w / 2, y + h / 2, 0),
+                    Width = w,
+                    Height = h,
+                };
+                if (!string.IsNullOrEmpty(layer)) vp.Layer = layer;
+                btr.AppendEntity(vp);
+                tr.AddNewlyCreatedDBObject(vp, true);
+                vp.ViewDirection = Vector3d.ZAxis;
+                vp.ViewTarget = Point3d.Origin;
+                vp.TwistAngle = 0;
+                vp.ViewCenter = new Point2d(cx, cy);   // plan view, target at the origin: DCS = WCS
+                vp.CustomScale = cs;
+                var notes = new List<string>();
+                bool needsActivation = false;
+                try { vp.On = true; }
+                catch (Autodesk.AutoCAD.Runtime.Exception ex) when (ex.ErrorStatus == Autodesk.AutoCAD.Runtime.ErrorStatus.NotInPaperspace)
+                {
+                    needsActivation = true;   // the layout was never opened: turned on below
+                }
+                vp.Locked = lockView;
+
+                if (SheetMath.OutsidePrintable(x, y, w, h, pw, ph))
+                    notes.Add($"The viewport ({w:0.##} x {h:0.##} mm at {x:0.##},{y:0.##}) leaves the printable area ({pw:0.##} x {ph:0.##} mm): it will be clipped when plotted. Use a smaller scale or scale 'auto'.");
+
+                string handle = vp.Handle.ToString();
+                ObjectId vpId = vp.ObjectId;
+                string layName = lay.LayoutName;
+                tr.Commit();
+
+                if (needsActivation)
+                {
+                    // A viewport can only be turned on in a layout that has been opened once. Open it,
+                    // turn the viewport on and go back to the tab that was active.
+                    var lm = LayoutManager.Current;
+                    string previous = lm.CurrentLayout;
+                    lm.CurrentLayout = layName;
+                    try
+                    {
+                        using var tr2 = db.TransactionManager.StartTransaction();
+                        ((Viewport)tr2.GetObject(vpId, OpenMode.ForWrite)).On = true;
+                        tr2.Commit();
+                    }
+                    catch (Exception ex) { notes.Add($"Could not turn the viewport on ({ex.Message}); open the layout tab once."); }
+                    finally { if (!string.Equals(previous, layName, StringComparison.OrdinalIgnoreCase)) lm.CurrentLayout = previous; }
+                }
+
+                return new
+                {
+                    status = "success",
+                    message = $"Viewport added to '{layName}' at {ScaleMath.Format(cs, mmPerUnit)}",
+                    handle,
+                    layout = layName,
+                    scale = ScaleMath.Format(cs, mmPerUnit),
+                    customScale = cs,
+                    drawingUnits = units,
+                    paper = new { minX = x, minY = y, maxX = x + w, maxY = y + h, width = w, height = h },
+                    modelSource,
+                    modelVisible = new
+                    {
+                        minX = cx - w / cs / 2, minY = cy - h / cs / 2,
+                        maxX = cx + w / cs / 2, maxY = cy + h / cs / 2,
+                    },
+                    printableArea = new { width = pw, height = ph },
+                    locked = lockView,
+                    notes,
+                };
+            }
+        }
+
+        private object ListLayouts()
+        {
+            var db = ActiveDb;
+            string? units = ScaleMath.UnitsFromInsunits((int)db.Insunits);
+            double? mmPerUnit = units != null ? ScaleMath.MmPerUnit(units) : (double?)null;
+            var result = new List<object>();
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                foreach (var name in LayoutNames(tr, db))
+                {
+                    var lay = (Layout)tr.GetObject(FindLayoutId(tr, db, name), OpenMode.ForRead);
+                    if (lay.ModelType) { result.Add(new { name, model = true }); continue; }
+                    var vps = LayoutViewports(tr, lay).user.Select(id =>
+                    {
+                        var vp = (Viewport)tr.GetObject(id, OpenMode.ForRead);
+                        return (object)new
+                        {
+                            handle = vp.Handle.ToString(),
+                            paper = new
+                            {
+                                minX = vp.CenterPoint.X - vp.Width / 2, minY = vp.CenterPoint.Y - vp.Height / 2,
+                                width = vp.Width, height = vp.Height,
+                            },
+                            customScale = vp.CustomScale,
+                            scale = mmPerUnit.HasValue ? ScaleMath.Format(vp.CustomScale, mmPerUnit.Value) : null,
+                            modelCenter = new { x = vp.ViewTarget.X + vp.ViewCenter.X, y = vp.ViewTarget.Y + vp.ViewCenter.Y },
+                            locked = vp.Locked,
+                            on = vp.On,
+                            layer = vp.Layer,
+                        };
+                    }).ToList();
+                    result.Add(new { name, model = false, tabOrder = lay.TabOrder, sheetSetup = SheetInfo(lay), viewports = vps });
+                }
+                tr.Commit();
+            }
+            return new
+            {
+                status = "success",
+                current = LayoutManager.Current.CurrentLayout,
+                drawingUnits = units,
+                layouts = result,
+            };
+        }
+
+        private object SetCurrentLayout(Dictionary<string, object>? args)
+        {
+            string name = ReqString(args, "name").Trim();
+            var db = ActiveDb;
+            string actual;
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                var id = FindLayoutId(tr, db, name);
+                if (id.IsNull) throw new ToolArgumentException($"Layout '{name}' not found. Layouts: {string.Join(", ", LayoutNames(tr, db))}.");
+                actual = ((Layout)tr.GetObject(id, OpenMode.ForRead)).LayoutName;
+                tr.Commit();
+            }
+            var lm = LayoutManager.Current;
+            string previous = lm.CurrentLayout;
+            lm.CurrentLayout = actual;
+            return new { status = "success", message = $"Current layout: {lm.CurrentLayout}", previous, current = lm.CurrentLayout };
+        }
+
+        private object DeleteLayout(Dictionary<string, object>? args)
+        {
+            string name = ReqString(args, "name").Trim();
+            var db = ActiveDb;
+            string actual;
+            int paperLayouts;
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                actual = OpenPaperLayout(tr, db, name, OpenMode.ForRead).LayoutName;
+                paperLayouts = LayoutNames(tr, db).Count(n => !string.Equals(n, "Model", StringComparison.OrdinalIgnoreCase));
+                tr.Commit();
+            }
+            if (paperLayouts <= 1) throw new ToolArgumentException("A drawing must keep at least one paper layout; create another one first.");
+            var lm = LayoutManager.Current;
+            lm.DeleteLayout(actual);
+            return new { status = "success", message = $"Layout '{actual}' deleted", current = lm.CurrentLayout };
         }
 
         // ═══════════════════════════════════════════════════════════════════

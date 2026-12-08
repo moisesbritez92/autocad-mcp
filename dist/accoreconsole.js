@@ -83,6 +83,9 @@ export function findScriptProblems(cleanOutput) {
         /AutoCAD cannot continue/i,
         /^\*Invalid/i,
         /not a valid/i,
+        /<[^>]*> not found/i, // -PLOT "Enter a layout name": unknown layout
+        /MCP-LAYOUT-NOT-FOUND/, // guard emitted by buildLayoutPlotScript (the echo of the script line never matches: it is built with strcat)
+        /Can not use None device/i,
     ];
     return cleanOutput.split("\n").filter(l => patterns.some(p => p.test(l)));
 }
@@ -101,16 +104,65 @@ export function joinScript(lines) {
     return trimmed.join("\r\n") + "\r\n";
 }
 const SCRIPT_PREAMBLE = ['(setvar "FILEDIA" 0)', '(setvar "BACKGROUNDPLOT" 0)', '(setvar "CMDECHO" 1)'];
+// ── Plot scales ─────────────────────────────────────────────────────────────
+/** Millimetres per drawing unit. */
+export const MM_PER_UNIT = { mm: 1, cm: 10, m: 1000, in: 25.4, ft: 304.8 };
+/** "1:500", "1/500", "2:1" → {num, den}; "fit" (or empty) → null. Throws on anything else. */
+export function parsePlotScale(text) {
+    const s = String(text ?? "").replace(/\s+/g, "");
+    if (s === "" || /^fit$/i.test(s))
+        return null;
+    const m = /^(\d+(?:[.,]\d+)?)[:/](\d+(?:[.,]\d+)?)$/.exec(s);
+    if (!m)
+        throw new Error(`scale must be "fit" or a ratio such as "1:500" (got '${text}')`);
+    const num = Number(m[1].replace(",", ".")), den = Number(m[2].replace(",", "."));
+    if (!(num > 0) || !(den > 0))
+        throw new Error(`scale values must be positive (got '${text}')`);
+    return { num, den };
+}
+/** Plotted mm per drawing unit for a scale, e.g. 1:500 in metres → 2. */
+export function plotMmPerUnit(scale, drawingUnits) {
+    const mm = MM_PER_UNIT[drawingUnits];
+    if (!mm)
+        throw new Error(`drawingUnits must be one of ${Object.keys(MM_PER_UNIT).join(", ")} (got '${drawingUnits}')`);
+    return (scale.num / scale.den) * mm;
+}
+/**
+ * Answer for "Enter plot scale (Plotted Millimeters=Drawing Units) or [Fit]": "1=<drawing units>".
+ * 1:500 in metres → "1=0.5" (1 mm of paper = 0.5 m), verified with accoreconsole.
+ */
+export function plotScaleAnswer(scale, drawingUnits) {
+    const unitsPerMm = 1 / plotMmPerUnit(scale, drawingUnits);
+    if (!(unitsPerMm > 1e-9 && unitsPerMm < 1e12))
+        throw new Error("scale out of range");
+    return `1=${Number(unitsPerMm.toPrecision(12))}`;
+}
+/** "Effective plotting area:  190.00 wide by 160.00 high" → {width, height} (paper mm or pixels). */
+export function parseEffectiveArea(output) {
+    const m = /Effective plotting area:\s*([\d.]+)\s*wide by\s*([\d.]+)\s*high/i.exec(output);
+    return m ? { width: Number(m[1]), height: Number(m[2]) } : null;
+}
+function num(v, what) {
+    if (!Number.isFinite(v))
+        throw new Error(`${what} must be a finite number`);
+    return String(v);
+}
 /**
  * -PLOT for the Model layout. Prompt order verified on AutoCAD 2026:
- * Detailed? → layout → device → paper → [units] → orientation → upside down → area → scale →
- * offset → plot styles? → style table → lineweights? → shade plot → file name → save page setup → proceed.
+ * Detailed? → layout → device → paper → [units] → orientation → upside down → area [→ window corners] →
+ * scale → offset → plot styles? → style table → lineweights? → shade plot → file name → save page setup → proceed.
  * (Model has no "Scale lineweights" or "Plot stamp" prompts.)
  */
 export function buildModelPlotScript(o) {
     for (const [k, v] of Object.entries({ plotter: o.plotter, paperSize: o.paperSize })) {
         if (!v || /["\r\n]/.test(v))
             throw new Error(`Invalid ${k}: must be non-empty and contain no quotes or line breaks`);
+    }
+    if (o.scale !== undefined && !/^(_F|1=[\d.]+)$/.test(o.scale))
+        throw new Error(`Invalid plot scale answer '${o.scale}'`);
+    const area = o.area ?? { kind: "extents" };
+    if (area.kind === "window" && !(area.maxX > area.minX && area.maxY > area.minY)) {
+        throw new Error("Plot window: max must be greater than min");
     }
     const lines = [
         ...SCRIPT_PREAMBLE,
@@ -122,9 +174,14 @@ export function buildModelPlotScript(o) {
     ];
     if (o.units !== null)
         lines.push(o.units === "in" ? "_I" : "_M");
-    lines.push(o.orientation === "portrait" ? "_P" : "_L", "_N", // upside down
-    "_E", // area: extents
-    "_F", // scale: fit
+    lines.push(o.orientation === "portrait" ? "_P" : "_L", "_N");
+    if (area.kind === "window") {
+        lines.push("_W", `${num(area.minX, "minX")},${num(area.minY, "minY")}`, `${num(area.maxX, "maxX")},${num(area.maxY, "maxY")}`);
+    }
+    else {
+        lines.push("_E"); // area: extents
+    }
+    lines.push(o.scale ?? "_F", // scale: fit or "1=<drawing units>"
     "_C", // offset: center
     "_Y", // plot with plot styles
     o.plotStyle && o.plotStyle.trim() ? o.plotStyle.trim() : "monochrome.ctb", "_Y", // plot with lineweights
@@ -133,6 +190,52 @@ export function buildModelPlotScript(o) {
     "_N", // save changes to page setup
     "_Y");
     return joinScript(lines);
+}
+/** String literal for AutoLISP. Backslashes become forward slashes when asPath. */
+export function lispString(s, asPath = false) {
+    if (/["\r\n]/.test(s))
+        throw new Error(`Quotes and line breaks are not supported: ${s}`);
+    return `"${asPath ? s.replace(/\\/g, "/") : s.replace(/\\/g, "\\\\")}"`;
+}
+/**
+ * -PLOT of a paper-space layout, run through (command …) after checking that the layout exists:
+ * in a line-based .scr a layout name with spaces is split at the space ("Lamina 1" → <Lamina> not
+ * found) and an unknown layout made the remaining lines run as commands. accoreconsole has no
+ * (layoutlist), so the check uses the ACAD_LAYOUT dictionary (case-insensitive).
+ * Prompt order for a layout (verified, AutoCAD 2026):
+ *  page setup: N → layout → page setup name (Enter) → device → file → save page setup → proceed
+ *  detailed:   Y → layout → device → paper → [units] → orientation → upside down → area → scale →
+ *              offset (with area Layout it has no [Center] option) → plot styles? → style table → lineweights? → scale lineweights? →
+ *              paper space first? → hide paperspace objects? → file → save page setup → proceed
+ */
+export function buildLayoutPlotScript(o) {
+    if (!o.layout.trim() || /^model$/i.test(o.layout.trim()))
+        throw new Error("layout must be a paper layout name");
+    const L = lispString(o.layout.trim());
+    let args;
+    if (!o.detailed) {
+        args = ['"_N"', L, '""', lispString(o.plotter), lispString(o.outputPath, true), '"_N"', '"_Y"'];
+    }
+    else {
+        const d = o.detailed;
+        args = ['"_Y"', L, lispString(o.plotter), lispString(d.paperSize)];
+        if (d.units !== null)
+            args.push(d.units === "in" ? '"_I"' : '"_M"');
+        args.push(d.orientation === "portrait" ? '"_P"' : '"_L"', '"_N"', // upside down
+        // Raster plotters: area Layout + Fit drew the sheet at ~1 px per mm in a corner (verified);
+        // Extents + Fit + Center fills the image. Paper: area Layout at 1:1, offset 0,0 (no Center option).
+        ...(d.fit ? ['"_E"', '"_F"', '"_C"'] : ['"_L"', '"1:1"', '"0,0"']), '"_Y"', lispString(d.plotStyle && d.plotStyle.trim() ? d.plotStyle.trim() : "monochrome.ctb"), '"_Y"', // lineweights
+        '"_N"', // scale lineweights
+        '"_N"', // plot paper space first
+        '"_N"', // hide paperspace objects
+        lispString(o.outputPath, true), '"_N"', '"_Y"');
+    }
+    const listLayouts = '(setq mcpE (dictnext mcpLd T)) (while mcpE (princ (strcat " [" (cdr (assoc 1 (cdr (member (quote (100 . "AcDbLayout")) mcpE)))) "]")) (setq mcpE (dictnext mcpLd)))';
+    return joinScript([
+        ...SCRIPT_PREAMBLE,
+        '(setq mcpLd (cdr (assoc -1 (dictsearch (namedobjdict) "ACAD_LAYOUT"))))',
+        `(if (dictsearch mcpLd ${L}) (command "_.-PLOT" ${args.join(" ")}) (progn (princ (strcat "\\nMCP-LAYOUT-" "NOT-FOUND, layouts:")) ${listLayouts} (princ)))`,
+    ]);
 }
 export const DXF_VERSIONS = ["R12", "2000", "2004", "2007", "2010", "2013", "2018"];
 /** DXFOUT: the version keywords are R12, 2000 … 2018 ("R2018" is rejected by AutoCAD). */

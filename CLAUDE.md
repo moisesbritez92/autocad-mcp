@@ -22,6 +22,7 @@ npm test                              # tests TS sin AutoCAD (node:test, src/tes
 $env:AUTOCAD_IT=1; npm test           # + exportaciones reales con accoreconsole (≈10 s)
 npm run test:plugin                   # tests del plugin sin AutoCAD (tests/plugin-math, enlaza PluginMath.cs)
 node tests/live/plugin-live.mjs <dwg abierto> <carpeta salida>   # caso UTM de prompt.md con AutoCAD + plugin (BORRA el espacio modelo del dibujo)
+node tests/live/layout-live.mjs <dwg abierto, en m> <carpeta salida>  # láminas, viewports a escala y PDF/PNG de la lámina (BORRA el espacio modelo y guarda el dibujo)
 dotnet build autocad-plugin -c Release
 pwsh -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1   # AutoCAD cerrado; instala el bundle
 ```
@@ -49,12 +50,15 @@ pwsh -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1   # AutoCAD cerr
 7. `DXFOUT`: las versiones son `R12`, `2000` … `2018` (`R2018` → "Invalid option keyword").
 8. accoreconsole escribe la salida en UTF-16LE y deja `plot.log` en el cwd. Por eso cada ejecución tiene su propia carpeta temporal como cwd.
 9. **accoreconsole necesita `TMP`.** Redirige su stdout a un archivo de `%TMP%`. Sin `TMP` falla con exit 1 y `Can't redirect stdout (file: \accc…)` antes de leer el script. Los clientes MCP lanzan el servidor con el entorno reducido del SDK (pasa `TEMP`, no `TMP`). `consoleEnv()` lo garantiza. Si pruebas el servidor a mano, usa el entorno por defecto del SDK, no `process.env` completo, o este fallo queda oculto.
+10. **Layouts en `-PLOT`.** Un nombre con espacios en una línea del `.scr` se corta en el espacio (`<Lamina> not found`) y, si el layout no existe, el resto del script se ejecuta como comandos sueltos. Por eso `buildLayoutPlotScript` usa `(command "_.-PLOT" …)` detrás de `(dictsearch <ACAD_LAYOUT> nombre)`. En accoreconsole **no existe `(layoutlist)`**. Secuencia con la configuración de página del layout: `N` · layout · `""` (page setup) · plotter · archivo · `N` · `Y`. Secuencia detallada: como la de Modelo, pero el área es `L` (Layout), el desfase es `0,0` (no hay `Center`) y se agregan "Scale lineweights", "Plot paper space first" y "Hide paperspace objects". Para imágenes de un layout usa área `E` + `F` + `C`: con `L` + `F`, PublishToWeb dibujó la hoja a ~1 px/mm en una esquina. Si el layout nunca se configuró, el dispositivo por defecto es `<None>` y el papel queda en el valor por defecto de la plantilla (10,61 × 7,16).
+11. **Escala en `-PLOT`.** Responde a "Plotted Millimeters=Drawing Units" con `1=<unidades>`: 1:500 en metros es `1=0.5`. Si la ventana no cabe, AutoCAD la **recorta al área imprimible sin avisar**. Solo se nota en `Effective plotting area` (en mm del papel sin rotar), y por eso el servidor lo compara con el tamaño esperado.
 
 ## Plugin en vivo: despacho y limitaciones
 
 - **No llames a APIs de AutoCAD desde los hilos HTTP.** Antes se llamaba a `ExecuteInCommandContextAsync` desde el pool sin observar su resultado, y ~30 % de las peticiones se perdían sin respuesta. Ahora `HttpServer.ExecuteOnMainThread` hace `Post` al contexto del hilo principal.
 - Si hay un comando activo (`CMDACTIVE` ≠ 0), la petición reintenta cada 200 ms y, pasado `MCP_AUTOCAD_BUSY_WAIT_MS` (20 s, menos que los 30 s del cliente), responde "AutoCAD is busy".
 - `run_command` sin `wait` y `undo` están encolados: verifica el resultado. `run_command` con `wait: true` usa `Editor.CommandAsync`, no acepta LISP, y si se acaban las entradas AutoCAD cierra el comando: revisa `lastPrompt`.
+- **Layouts** (`create_layout`, `add_viewport`): el espacio papel está en mm y el origen es la esquina inferior izquierda del área imprimible (desfase 0,0). `Layout.Initialize()` crea la ventana gráfica general sin cambiar de pestaña. La orientación se elige con `SheetMath.RotationFor`: el tamaño del papel se guarda sin rotar, así que la rotación 90 intercambia ancho y alto. `CustomScale` = mm de papel por unidad de dibujo (`ScaleMath`).
 - .NET no descarga ensamblados: para probar un plugin nuevo hay que **reiniciar AutoCAD**. Instala con `install-plugin.ps1` y arranca `acad.exe <dwg> /b <scr>`, donde el `.scr` hace `(command "_.NETLOAD" "<bundle>/Contents/Windows/AutoCAD.MCP.Plugin.dll")`. **No** cargues `autocad-plugin\bin\Release\…`: está versionado y puede ser viejo.
 
 ---

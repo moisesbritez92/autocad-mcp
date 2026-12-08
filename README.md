@@ -77,7 +77,7 @@ Type the full path: NETLOAD does not expand environment variables such as `%APPD
 npm start
 ```
 
-### Available Tools (45 total)
+### Available Tools
 
 #### Geometry Creation (10)
 | Tool | Description |
@@ -155,10 +155,19 @@ npm start
 | `zoom_extents` | Zoom to the real extents (synchronous) |
 | `undo` | Undo N operations (queued) |
 | `run_command` | Raw command / LISP expression. Queued by default (`status: queued`); `wait: true` waits for the command to finish (no LISP) |
-| `export_to_pdf` | DWG → PDF (headless); `paperSize` (unquoted), `orientation`, `plotStyle`, `plotter` |
+| `export_to_pdf` | DWG → PDF (headless); `paperSize` (unquoted), `orientation`, `plotStyle`, `plotter`. Model: `area`/`window`, `scale` (`fit` or `1:500` + `drawingUnits`). Paper: `layout` |
 | `export_to_dxf` | DWG → DXF (headless), versions R12…2018 |
-| `export_to_image` | DWG → PNG/JPG (headless, PublishToWeb plotters, nearest predefined pixel size) |
+| `export_to_image` | DWG → PNG/JPG (headless, PublishToWeb plotters, nearest predefined pixel size); `window` or `layout` |
 | `batch_export` | Several DWGs → PDF/DXF/PNG/JPG, each output verified |
+
+#### Layouts & Paper Space (5)
+| Tool | Description |
+|------|-------------|
+| `create_layout` | Create or reconfigure a layout: plotter, paper, orientation, plot style; optional frame. Returns the printable area (mm) |
+| `add_viewport` | Viewport at an exact scale (`1:500`) or `auto`, showing a model window, a centre or the extents |
+| `list_layouts` | Layouts with page setup and viewports (paper rectangle, scale, model centre) |
+| `set_current_layout` | Switch tab (`Model` for model space) |
+| `delete_layout` | Delete a paper layout |
 
 #### Batch & Generation (3)
 | Tool | Description |
@@ -217,6 +226,23 @@ and for angular dimensions `angleFormat` (`decimal` | `dms`). Example for a terr
 
 Missing required parameters now return an error (HTTP 400 from the plugin) instead of silently using 0.
 
+## Sheets at scale (layouts)
+
+Paper-space units are mm and the origin (0,0) is the lower-left corner of the printable area.
+A viewport's scale is paper mm per drawing unit: `1:500` in a drawing in metres shows 1 m as 2 mm.
+The drawing units come from `INSUNITS` (or `drawingUnits` when the drawing is unitless).
+
+```jsonc
+{ "name": "create_layout", "arguments": { "name": "Lamina 1", "paperSize": "ISO full bleed A3 (420.00 x 297.00 MM)", "border": true } }
+{ "name": "add_viewport",  "arguments": { "layout": "Lamina 1", "scale": "1:500",
+  "modelMinX": 557340, "modelMinY": 7186880, "modelMaxX": 557435, "modelMaxY": 7186960 } }   // → 190 x 160 mm, centred
+{ "name": "save_drawing" }
+{ "name": "export_to_pdf", "arguments": { "drawingPath": "C:/obra/terreno.dwg", "outputPath": "C:/obra/lamina1.pdf", "layout": "Lamina 1" } }
+```
+
+Without a layout, Model can also be plotted at scale: `{"window": {...}, "scale": "1:500", "drawingUnits": "m"}`.
+The response reports the plotted size and warns when the window does not fit on the paper (AutoCAD clips it without saying so).
+
 ## Headless exports (accoreconsole)
 
 - Every export runs on a **copy** of the DWG in its own temp folder (the DWG may be open in AutoCAD, but save it first), plots to a temp file and only writes `outputPath` when the file exists and is not empty. On failure the tool returns the exit code and the accoreconsole output.
@@ -231,4 +257,5 @@ npm test                      # TS unit tests (no AutoCAD)
 $env:AUTOCAD_IT=1; npm test   # + real exports with accoreconsole
 npm run test:plugin           # plugin math (angular mapping, extents) without AutoCAD
 npm run test:live -- <open.dwg> <outDir>   # prompt.md UTM case against AutoCAD + plugin (erases model space!)
+node tests/live/layout-live.mjs <open.dwg in m> <outDir>   # layouts, viewports, layout PDF (erases model space, saves the drawing)
 ```

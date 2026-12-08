@@ -27,6 +27,13 @@ import {
   runScriptOnCopy,
   buildModelPlotScript,
   buildDxfScript,
+  buildLayoutPlotScript,
+  parsePlotScale,
+  plotScaleAnswer,
+  plotMmPerUnit,
+  parseEffectiveArea,
+  MM_PER_UNIT,
+  type PlotArea,
   pickRasterMedia,
   rasterPlotterFor,
   fileSize,
@@ -251,6 +258,18 @@ const DIM_FORMAT_PROPS = {
   arrowSize: { type: "number", description: "Arrowhead size in drawing units" },
   precision: { type: "number", description: "Decimal places (0-8). Trailing zeros are kept, e.g. 76,00" },
   decimalSeparator: { type: "string", description: "Decimal separator: \",\" or \".\"" },
+} as const;
+
+// Plot area options shared by export_to_pdf / export_to_image / batch_export.
+const PLOT_AREA_PROPS = {
+  layout: { type: "string", description: "Paper-space layout to plot instead of Model (e.g. one made with create_layout). Without paperSize the layout's own page setup is used (plotter, paper, orientation and the viewport scales); with paperSize the layout is plotted at 1:1 on that paper. Names with spaces are fine." },
+  area: { type: "string", enum: ["extents", "window"], description: "Model only. extents (default) or window (needs 'window')" },
+  window: {
+    type: "object",
+    description: "Model only. Area to plot in drawing coordinates",
+    properties: { minX: { type: "number" }, minY: { type: "number" }, maxX: { type: "number" }, maxY: { type: "number" } },
+    required: ["minX", "minY", "maxX", "maxY"],
+  },
 } as const;
 
 // Handler for listing tools
@@ -892,16 +911,88 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         }
       },
 
+      // ── Layouts / paper space (live plugin) ─────────────────────────
+      {
+        name: "create_layout",
+        description: "Creates a paper-space layout (or reconfigures an existing one) with its page setup: plotter, paper, orientation, plot style, plot area Layout at 1:1. Does not switch tabs unless activate=true. Removes the default viewport of a new layout, so place viewports with add_viewport. Paper-space units are mm; (0,0) is the lower-left corner of the printable area, returned as printableArea. Then save_drawing and export_to_pdf with 'layout'.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "Layout (tab) name, e.g. 'Lamina 1'" },
+            plotter: { type: "string", description: "PC3 plotter (default 'DWG To PDF.pc3')" },
+            paperSize: { type: "string", description: "Paper, canonical or as listed (default 'ISO full bleed A3 (420.00 x 297.00 MM)'). Full-bleed papers have no margins" },
+            orientation: { type: "string", enum: ["landscape", "portrait"], description: "Default landscape" },
+            plotStyle: { type: "string", description: "Plot style table (default monochrome.ctb; '.' = none)" },
+            border: { type: "boolean", description: "Draw a closed rectangle (sheet frame) inside the printable area" },
+            borderMargin: { type: "number", description: "Frame inset from the printable area edge in mm (default 10)" },
+            borderLayer: { type: "string", description: "Existing layer for the frame" },
+            keepDefaultViewport: { type: "boolean", description: "Keep the viewport AutoCAD creates in a new layout (default false)" },
+            activate: { type: "boolean", description: "Switch to the layout tab afterwards (default false)" }
+          },
+          required: ["name"]
+        }
+      },
+      {
+        name: "add_viewport",
+        description: "Adds a viewport to a paper layout showing model space at an exact scale (e.g. '1:500' in a drawing in metres → 1 m = 2 mm on paper) or 'auto' (largest standard scale that fits). The model area is a window (modelMinX…modelMaxY), a centre (modelCenterX/Y with width/height) or, by default, the model extents. Without width/height the viewport size is the model area at the scale; without paperX/paperY it is centred in the printable area. Locked by default. Warns if it leaves the printable area.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            layout: { type: "string", description: "Paper layout name" },
+            scale: { type: "string", description: "'1:500', '1:1000', '2:1' … or 'auto'" },
+            drawingUnits: { type: "string", enum: ["m", "cm", "mm", "in", "ft"], description: "Drawing units (default: from INSUNITS; required if the drawing is unitless)" },
+            modelMinX: { type: "number", description: "Model window to show (all four together)" },
+            modelMinY: { type: "number" }, modelMaxX: { type: "number" }, modelMaxY: { type: "number" },
+            modelCenterX: { type: "number", description: "Model point at the viewport centre (alternative to the window; needs width/height)" },
+            modelCenterY: { type: "number" },
+            paperX: { type: "number", description: "Lower-left corner of the viewport on paper, mm from the printable-area origin" },
+            paperY: { type: "number" },
+            width: { type: "number", description: "Viewport width on paper (mm)" },
+            height: { type: "number", description: "Viewport height on paper (mm)" },
+            fitMargin: { type: "number", description: "scale 'auto' without width/height: margin to keep around it inside the printable area, mm (default 10)" },
+            layer: { type: "string", description: "Existing layer for the viewport frame (e.g. a no-plot layer)" },
+            locked: { type: "boolean", description: "Lock the view so zooming inside it cannot change the scale (default true)" }
+          },
+          required: ["layout", "scale"]
+        }
+      },
+      {
+        name: "list_layouts",
+        description: "Lists the layouts in tab order with their page setup (plotter, paper, orientation, sheet and printable area in mm) and viewports (paper rectangle, scale, model centre, locked). Also the current layout.",
+        inputSchema: { type: "object", properties: {} }
+      },
+      {
+        name: "set_current_layout",
+        description: "Switches the active tab to a layout, or to model space with 'Model'.",
+        inputSchema: {
+          type: "object",
+          properties: { name: { type: "string", description: "Layout name or 'Model'" } },
+          required: ["name"]
+        }
+      },
+      {
+        name: "delete_layout",
+        description: "Deletes a paper layout with everything on it (the drawing must keep at least one paper layout).",
+        inputSchema: {
+          type: "object",
+          properties: { name: { type: "string", description: "Layout name" } },
+          required: ["name"]
+        }
+      },
+
       // ── Export (headless via accoreconsole) ──────────────────────────
       {
         name: "export_to_pdf",
-        description: "Exports the Model space of a saved DWG to PDF with accoreconsole (headless, works on a temporary copy, so the DWG may be open in AutoCAD — save it first). Plots extents, fit to paper, centered. Reports an error with the console output if the PDF is not produced.",
+        description: "Exports a saved DWG to PDF with accoreconsole (headless, works on a temporary copy, so the DWG may be open in AutoCAD — save it first). Model space: extents or a window, fit to paper or at a fixed scale such as 1:500 (centered). Paper-space layout: with its page setup, or at 1:1 on a given paper. Reports the plotted size and warns when a scaled window does not fit the paper (AutoCAD clips it silently). Reports an error with the console output if the PDF is not produced.",
         inputSchema: {
           type: "object",
           properties: {
             drawingPath: { type: "string", description: "Path to source .dwg file" },
             outputPath: { type: "string", description: "Absolute path for the output .pdf file (overwritten on success)" },
-            paperSize: { type: "string", description: "Paper name of the plotter, canonical or as listed by AutoCAD, WITHOUT quotes. Default 'ISO_A4_(210.00_x_297.00_MM)'. Others: 'ISO_full_bleed_A3_(420.00_x_297.00_MM)', 'ISO full bleed A3 (420.00 x 297.00 MM)'" },
+            ...PLOT_AREA_PROPS,
+            scale: { type: "string", description: "Model only. 'fit' (default) or a ratio such as '1:500', '1:1000', '2:1'. Needs drawingUnits" },
+            drawingUnits: { type: "string", enum: ["m", "cm", "mm", "in", "ft"], description: "Units of the drawing, required with a fixed scale (UTM drawings: m)" },
+            paperSize: { type: "string", description: "Paper name of the plotter, canonical or as listed by AutoCAD, WITHOUT quotes. Default 'ISO_A4_(210.00_x_297.00_MM)' for Model. Others: 'ISO_full_bleed_A3_(420.00_x_297.00_MM)', 'ISO full bleed A3 (420.00 x 297.00 MM)'. For a layout, omit it to use the layout's page setup" },
             orientation: { type: "string", enum: ["landscape", "portrait"], description: "Default landscape" },
             plotStyle: { type: "string", description: "Plot style table (default monochrome.ctb; '.' = none)" },
             plotter: { type: "string", description: "PC3 plotter (default 'DWG To PDF.pc3')" }
@@ -1041,7 +1132,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             width: { type: "number", description: "Requested width in pixels (default 1920)" },
             height: { type: "number", description: "Requested height in pixels (default 1080)" },
             paperSize: { type: "string", description: "Exact plotter media instead of width/height, e.g. 'QHD (2560.00 x 1440.00 Pixels)'" },
-            plotStyle: { type: "string", description: "Plot style table (default monochrome.ctb)" }
+            plotStyle: { type: "string", description: "Plot style table (default monochrome.ctb)" },
+            ...PLOT_AREA_PROPS
           },
           required: ["drawingPath", "outputPath"]
         }
@@ -1060,7 +1152,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             format: { type: "string", enum: ["pdf", "dxf", "png", "jpg"], description: "Output format (default pdf)" },
             paperSize: { type: "string", description: "PDF/image paper (see export_to_pdf / export_to_image)" },
             orientation: { type: "string", enum: ["landscape", "portrait"] },
-            version: { type: "string", enum: ["R12", "2000", "2004", "2007", "2010", "2013", "2018"], description: "DXF version" }
+            version: { type: "string", enum: ["R12", "2000", "2004", "2007", "2010", "2013", "2018"], description: "DXF version" },
+            ...PLOT_AREA_PROPS,
+            scale: { type: "string", description: "PDF, Model only: 'fit' (default) or '1:500'" },
+            drawingUnits: { type: "string", enum: ["m", "cm", "mm", "in", "ft"], description: "Required with a fixed scale" }
           },
           required: ["drawings"]
         }
@@ -1215,11 +1310,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     await assertOutputFolder(outputPath);
 
     const job = buildExportJob(name, outputPath, args);
-    const outcome = await runExportJob(drawingPath, outputPath, job.script);
+    const outcome = await runExportJob(drawingPath, outputPath, job);
     if (!outcome.ok) {
       return { content: [{ type: "text", text: outcome.text }], isError: true };
     }
-    return { content: [{ type: "text", text: `${job.label} complete.\nOutput: ${outputPath} (${outcome.bytes} bytes)${job.note ? `\n${job.note}` : ""}` }] };
+    return { content: [{ type: "text", text: [`${job.label} complete.`, `Output: ${outputPath} (${outcome.bytes} bytes)`, job.note, ...outcome.extra].filter(Boolean).join("\n") }] };
   }
 
   // ── Batch export ─────────────────────────────────────────────
@@ -1243,9 +1338,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         await assertReadable(drawingPath);
         await assertOutputFolder(outputPath);
         const job = buildExportJob(tool, outputPath, { ...args, ...item });
-        const outcome = await runExportJob(drawingPath, outputPath, job.script);
+        const outcome = await runExportJob(drawingPath, outputPath, job);
         if (outcome.ok) {
-          results.push(`OK   ${label} → ${outputPath} (${outcome.bytes} bytes)`);
+          results.push(`OK   ${label} → ${outputPath} (${outcome.bytes} bytes)${outcome.extra.length ? "\n     " + outcome.extra.join("\n     ") : ""}`);
         } else {
           failures++;
           results.push(`FAIL ${label}:\n${outcome.text.split("\n").map(l => "     " + l).join("\n")}`);
@@ -1376,6 +1471,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     // Phase 2: Maintenance
     purge_drawing: "PurgeDrawing",
+
+    // Layouts / paper space
+    create_layout: "CreateLayout",
+    add_viewport: "AddViewport",
+    list_layouts: "ListLayouts",
+    set_current_layout: "SetCurrentLayout",
+    delete_layout: "DeleteLayout",
   };
 
   const pluginCommand = pluginCommandMap[name];
@@ -1415,29 +1517,117 @@ interface ExportJob {
   note?: string;
   /** Builds the script for a given plot/DXF target file. */
   script: (target: string) => string;
+  /** Extra lines for the response (plotted size, warnings) from the console output. */
+  review?: (output: string) => string[];
+}
+
+function optString(args: Record<string, any>, key: string): string | undefined {
+  const v = args?.[key];
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
+function invalid(message: string): never {
+  throw new McpError(ErrorCode.InvalidParams, message);
+}
+
+/** Paper layout name from args.layout, or undefined for Model. */
+function layoutArg(args: Record<string, any>): string | undefined {
+  const layout = optString(args, "layout");
+  return layout && !/^model$/i.test(layout) ? layout : undefined;
+}
+
+/** Model plot area from args.area / args.window. */
+function plotAreaArg(args: Record<string, any>): PlotArea {
+  const kind = optString(args, "area")?.toLowerCase() ?? (args.window ? "window" : "extents");
+  if (kind === "extents") return { kind: "extents" };
+  if (kind !== "window") invalid("area must be 'extents' or 'window'");
+  const w = args.window;
+  if (!w || typeof w !== "object") invalid("area 'window' needs window: {minX, minY, maxX, maxY}");
+  const n = (k: string) => {
+    const v = Number(w[k]);
+    if (w[k] === undefined || w[k] === null || w[k] === "" || !Number.isFinite(v)) invalid(`window.${k} must be a number`);
+    return v;
+  };
+  const area = { kind: "window" as const, minX: n("minX"), minY: n("minY"), maxX: n("maxX"), maxY: n("maxY") };
+  if (!(area.maxX > area.minX && area.maxY > area.minY)) invalid("window: maxX/maxY must be greater than minX/minY");
+  return area;
+}
+
+const fmt = (v: number) => (Math.round(v * 100) / 100).toString();
+
+/** Shared review: plotted size, unconfigured layouts, and clipping of a scaled window. */
+function reviewPlot(output: string, unit: string, expected?: { width: number; height: number }, pageSetupMode = false): string[] {
+  const out: string[] = [];
+  const eff = parseEffectiveArea(output);
+  if (eff) out.push(`Plotted area: ${fmt(eff.width)} x ${fmt(eff.height)} ${unit}.`);
+  // Only meaningful when the layout's own page setup is used (detailed plots always name the device).
+  if (pageSetupMode && /output device name or \[\?\] <None>/i.test(output)) {
+    out.push("WARNING: the layout had no plotter in its page setup (device None), so the paper is the template default. Configure it with create_layout or pass paperSize.");
+  }
+  if (eff && expected && (eff.width < expected.width - 0.5 || eff.height < expected.height - 0.5)) {
+    out.push(`WARNING: at this scale the window needs ${fmt(expected.width)} x ${fmt(expected.height)} ${unit} but only ${fmt(eff.width)} x ${fmt(eff.height)} fit on the paper: AutoCAD clipped the drawing. Use a larger paper, a smaller scale or a smaller window.`);
+  }
+  return out;
 }
 
 function buildExportJob(tool: string, outputPath: string, args: Record<string, any>): ExportJob {
   const ext = path.extname(outputPath).toLowerCase();
+  const layout = tool === "export_to_dxf" ? undefined : layoutArg(args);
+  if (layout && (args.area !== undefined || args.window !== undefined || (optString(args, "scale") ?? "fit").toLowerCase() !== "fit")) {
+    invalid("area, window and scale apply to Model. A layout is plotted with its page setup at 1:1; set the scale in its viewports (add_viewport).");
+  }
 
   if (tool === "export_to_pdf") {
-    if (ext !== ".pdf") throw new McpError(ErrorCode.InvalidParams, "outputPath must end in .pdf");
+    if (ext !== ".pdf") invalid("outputPath must end in .pdf");
     const orientation = String(args.orientation ?? "landscape").toLowerCase() === "portrait" ? "portrait" : "landscape";
-    const paperSize = typeof args.paperSize === "string" && args.paperSize.trim() ? args.paperSize.trim() : "ISO_A4_(210.00_x_297.00_MM)";
-    const plotter = typeof args.plotter === "string" && args.plotter.trim() ? args.plotter.trim() : "DWG To PDF.pc3";
-    const plotStyle = typeof args.plotStyle === "string" && args.plotStyle.trim() ? args.plotStyle.trim() : "monochrome.ctb";
+    const plotter = optString(args, "plotter") ?? "DWG To PDF.pc3";
+    const plotStyle = optString(args, "plotStyle") ?? "monochrome.ctb";
+
+    if (layout) {
+      const paperSize = optString(args, "paperSize");
+      return {
+        label: "PDF Export",
+        note: paperSize
+          ? `Layout '${layout}', plotter: ${plotter}, paper: ${paperSize}, ${orientation}, style: ${plotStyle}, area: layout, scale 1:1.`
+          : `Layout '${layout}' with its page setup (plotter: ${plotter}).`,
+        script: target => buildLayoutPlotScript({
+          layout, outputPath: target, plotter,
+          detailed: paperSize ? { paperSize, orientation, plotStyle, units: "mm" } : undefined,
+        }),
+        review: output => reviewPlot(output, "mm", undefined, !paperSize),
+      };
+    }
+
+    const paperSize = optString(args, "paperSize") ?? "ISO_A4_(210.00_x_297.00_MM)";
+    const area = plotAreaArg(args);
+    let scale: { num: number; den: number } | null;
+    try { scale = parsePlotScale(args.scale); } catch (e: any) { invalid(e.message); }
+    let scaleAnswer: string | undefined;
+    let expected: { width: number; height: number } | undefined;
+    const units = optString(args, "drawingUnits")?.toLowerCase();
+    if (scale) {
+      if (!units) invalid(`A fixed scale needs drawingUnits (${Object.keys(MM_PER_UNIT).join(", ")}); UTM drawings are in m.`);
+      if (!MM_PER_UNIT[units]) invalid(`drawingUnits must be one of ${Object.keys(MM_PER_UNIT).join(", ")}`);
+      scaleAnswer = plotScaleAnswer(scale, units);
+      if (area.kind === "window") {
+        const k = plotMmPerUnit(scale, units);
+        expected = { width: (area.maxX - area.minX) * k, height: (area.maxY - area.minY) * k };
+      }
+    }
+    const areaText = area.kind === "window" ? `window (${area.minX},${area.minY})-(${area.maxX},${area.maxY})` : "extents";
     return {
       label: "PDF Export",
-      note: `Plotter: ${plotter}, paper: ${paperSize}, ${orientation}, style: ${plotStyle}, area: extents, scale: fit.`,
-      script: target => buildModelPlotScript({ outputPath: target, plotter, paperSize, orientation, plotStyle, units: "mm" }),
+      note: `Plotter: ${plotter}, paper: ${paperSize}, ${orientation}, style: ${plotStyle}, area: ${areaText}, scale: ${scale ? `${scale.num}:${scale.den} (drawing in ${units}), centered` : "fit"}.`,
+      script: target => buildModelPlotScript({ outputPath: target, plotter, paperSize, orientation, plotStyle, units: "mm", area, scale: scaleAnswer }),
+      review: output => reviewPlot(output, "mm", expected),
     };
   }
 
   if (tool === "export_to_dxf") {
-    if (ext !== ".dxf") throw new McpError(ErrorCode.InvalidParams, "outputPath must end in .dxf");
+    if (ext !== ".dxf") invalid("outputPath must end in .dxf");
     const version = String(args.version ?? "2018");
     if (!(DXF_VERSIONS as readonly string[]).includes(version)) {
-      throw new McpError(ErrorCode.InvalidParams, `version must be one of ${DXF_VERSIONS.join(", ")}`);
+      invalid(`version must be one of ${DXF_VERSIONS.join(", ")}`);
     }
     return { label: "DXF Export", note: `DXF version ${version}.`, script: target => buildDxfScript(target, version) };
   }
@@ -1446,12 +1636,14 @@ function buildExportJob(tool: string, outputPath: string, args: Record<string, a
   // context and object selection and do nothing in accoreconsole).
   const plotter = rasterPlotterFor(outputPath);
   if (!plotter) {
-    throw new McpError(ErrorCode.InvalidParams, "outputPath must end in .png, .jpg or .jpeg (BMP is not available headless)");
+    invalid("outputPath must end in .png, .jpg or .jpeg (BMP is not available headless)");
   }
+  if ((optString(args, "scale") ?? "fit").toLowerCase() !== "fit") invalid("Images are always fitted to the pixel size; scale is only for PDF.");
   let paper: string;
   let w: number, h: number;
-  if (typeof args.paperSize === "string" && args.paperSize.trim()) {
-    paper = args.paperSize.trim();
+  const paperArg = optString(args, "paperSize");
+  if (paperArg) {
+    paper = paperArg;
     const m = /\(([\d.]+)\s*x\s*([\d.]+)/i.exec(paper);
     w = m ? Number(m[1]) : 1920; h = m ? Number(m[2]) : 1080;
   } else {
@@ -1460,13 +1652,26 @@ function buildExportJob(tool: string, outputPath: string, args: Record<string, a
     const media = pickRasterMedia(reqW, reqH);
     paper = media.name; w = media.w; h = media.h;
   }
-  const plotStyle = typeof args.plotStyle === "string" && args.plotStyle.trim() ? args.plotStyle.trim() : "monochrome.ctb";
+  const plotStyle = optString(args, "plotStyle") ?? "monochrome.ctb";
   // Verified: on portrait media "Portrait" keeps the drawing upright, "Landscape" rotates it.
   const orientation = h > w ? "portrait" : "landscape";
+  const note = `Image size ${w} x ${h} px (media "${paper}", the predefined size closest to the request).`;
+  if (layout) {
+    return {
+      label: "Image Export",
+      note: `Layout '${layout}' fitted. ${note}`,
+      script: target => buildLayoutPlotScript({
+        layout, outputPath: target, plotter,
+        detailed: { paperSize: paper, orientation, plotStyle, units: null, fit: true },
+      }),
+      review: output => reviewPlot(output, "px"),
+    };
+  }
+  const area = plotAreaArg(args);
   return {
     label: "Image Export",
-    note: `Image size ${w} x ${h} px (media "${paper}", the predefined size closest to the request).`,
-    script: target => buildModelPlotScript({ outputPath: target, plotter, paperSize: paper, orientation, plotStyle, units: null }),
+    note,
+    script: target => buildModelPlotScript({ outputPath: target, plotter, paperSize: paper, orientation, plotStyle, units: null, area }),
   };
 }
 
@@ -1477,13 +1682,13 @@ function buildExportJob(tool: string, outputPath: string, args: Record<string, a
 async function runExportJob(
   drawingPath: string,
   outputPath: string,
-  makeScript: (target: string) => string
-): Promise<{ ok: true; bytes: number } | { ok: false; text: string }> {
+  job: ExportJob
+): Promise<{ ok: true; bytes: number; extra: string[] } | { ok: false; text: string }> {
   await fs.mkdir(TEMP_DIR, { recursive: true });
   const target = path.join(TEMP_DIR, `out_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${path.extname(outputPath)}`);
   let run: ConsoleRunResult;
   try {
-    run = await runScriptOnCopy(drawingPath, makeScript(target), { timeoutMs: EXPORT_TIMEOUT_MS, tempDir: TEMP_DIR });
+    run = await runScriptOnCopy(drawingPath, job.script(target), { timeoutMs: EXPORT_TIMEOUT_MS, tempDir: TEMP_DIR });
   } catch (error: any) {
     await fs.rm(target, { force: true }).catch(() => {});
     return { ok: false, text: `Could not start accoreconsole (${AUTOCAD_CONSOLE_PATH}): ${error.message}` };
@@ -1492,7 +1697,11 @@ async function runExportJob(
   const bytes = await fileSize(target);
   if (bytes <= 0) {
     await fs.rm(target, { force: true }).catch(() => {});
-    return { ok: false, text: describeFailure("Export", run, "The output file was not created (or is empty).") };
+    const missing = /MCP-LAYOUT-NOT-FOUND, layouts:(.*)/.exec(run.stdout);
+    const reason = missing
+      ? `The layout does not exist in the drawing. Layouts:${missing[1].replace(/\[\]/g, "").trim() ? " " + missing[1].trim() : " (none)"}`
+      : "The output file was not created (or is empty).";
+    return { ok: false, text: describeFailure("Export", run, reason) };
   }
   try {
     await fs.copyFile(target, outputPath);
@@ -1501,7 +1710,7 @@ async function runExportJob(
   } finally {
     await fs.rm(target, { force: true }).catch(() => {});
   }
-  return { ok: true, bytes: await fileSize(outputPath) };
+  return { ok: true, bytes: await fileSize(outputPath), extra: job.review ? job.review(`${run.stdout}\n${run.stderr}`) : [] };
 }
 
 // ── generate_house_plan handler ────────────────────────────────
