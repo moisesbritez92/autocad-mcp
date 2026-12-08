@@ -202,5 +202,60 @@ Throws<ToolArgumentException>(() => ArgReader.RequireDouble(Args(("x", "")), "x"
     Check(!SheetMath.OutsidePrintable(0, 0, 420, 297, 420, 297), "viewport filling the sheet is inside");
 }
 
+// ── 9. Survey: bearings, distances, interior angles, labels ───────────────────
+{
+    Check(Near(SurveyMath.Azimuth(0, 0, 0, 1), 0) && Near(SurveyMath.Azimuth(0, 0, 1, 0), 90)
+          && Near(SurveyMath.Azimuth(0, 0, 0, -1), 180) && Near(SurveyMath.Azimuth(0, 0, -1, 0), 270), "azimuth cardinal directions");
+    Check(Near(SurveyMath.Azimuth(0, 0, 1, 1), 45) && Near(SurveyMath.Azimuth(0, 0, -1, 1), 315), "azimuth diagonals");
+    Check(SurveyMath.FormatBearing(45) == "N 45°00'00\" E", $"NE bearing ({SurveyMath.FormatBearing(45)})");
+    Check(SurveyMath.FormatBearing(135) == "S 45°00'00\" E", "SE bearing");
+    Check(SurveyMath.FormatBearing(225) == "S 45°00'00\" O", "SO bearing (Spanish west)");
+    Check(SurveyMath.FormatBearing(315, west: "W") == "N 45°00'00\" W", "NW bearing with W");
+    Check(SurveyMath.FormatDms(10.999999) == "11°00'00\"", $"seconds carry into degrees ({SurveyMath.FormatDms(10.999999)})");
+    Check(SurveyMath.FormatDms(45.2083333, 1) == "45°12'30,0\"", $"decimal seconds with comma ({SurveyMath.FormatDms(45.2083333, 1)})");
+    Check(SurveyMath.FormatNumber(76.004, 2, ",") == "76,00" && SurveyMath.FormatNumber(557367.858, 3, ".") == "557367.858", "number format");
+    Throws<ToolArgumentException>(() => SurveyMath.FormatDms(1, 9), "secondsDecimals range");
+
+    // The UTM terrain (P1..P4): sides and interior angles must match the angular dimensions
+    // verified in AutoCAD (98°30'17", 94°25'29", 90°36'29", 76°27'46").
+    var poly = P.Select(p => (p.x, p.y)).ToList();
+    double sa = SurveyMath.SignedArea(poly);
+    Check(sa > 0, "terrain vertices are counter-clockwise");
+    double shoelace = 0;
+    for (int i = 0; i < 4; i++) { var a = P[i]; var b = P[(i + 1) % 4]; shoelace += a.x * b.y - b.x * a.y; }
+    Check(Near(sa, shoelace / 2, 1e-3), $"signed area matches the plain shoelace ({sa:F3})");
+    for (int i = 0; i < 4; i++)
+    {
+        double ang = SurveyMath.InteriorAngle(poly[(i + 3) % 4], poly[i], poly[(i + 1) % 4], counterClockwise: true);
+        string dms = SurveyMath.FormatDms(ang, 0, ",");
+        Check(dms == expectedDms[i], $"P{i + 1} interior angle {dms} == {expectedDms[i]}");
+    }
+    // Same polygon traversed clockwise gives the same interior angles.
+    var rev = Enumerable.Reverse(poly).ToList();
+    Check(SurveyMath.SignedArea(rev) < 0, "reversed polygon is clockwise");
+    double revSum = 0;
+    for (int i = 0; i < 4; i++) revSum += SurveyMath.InteriorAngle(rev[(i + 3) % 4], rev[i], rev[(i + 1) % 4], counterClockwise: false);
+    Check(Near(revSum, 360, 1e-9), "clockwise interior angles sum to 360°");
+    // Reflex vertex: L-shaped polygon (CCW) has a 270° corner at (1,1).
+    var L = new List<(double x, double y)> { (0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2) };
+    Check(Near(SurveyMath.InteriorAngle(L[2], L[3], L[4], true), 270), "reflex interior angle 270°");
+    var outv = SurveyMath.VertexOutward(L[2], L[3], L[4], true);
+    Check(outv.x > 0 && outv.y > 0, $"outward direction of the reflex corner points to (+,+) ({outv.x:F2},{outv.y:F2})");
+    var outc = SurveyMath.VertexOutward(L[5], L[0], L[1], true);
+    Check(outc.x < 0 && outc.y < 0, "outward direction of the convex corner (0,0) points to (-,-)");
+
+    // Side labels of a CCW square: the bottom side's outside is below, text unrotated
+    var (o, ins, rot) = SurveyMath.SideLabel(0, 0, 10, 0, true, 1);
+    Check(Near(o.x, 5) && Near(o.y, -1) && Near(ins.y, 1) && Near(rot, 0), "bottom side: outside below");
+    var (o2, _, rot2) = SurveyMath.SideLabel(10, 10, 0, 10, true, 1);
+    Check(Near(o2.y, 11) && Near(rot2, 0), $"top side (drawn right→left): outside above, text kept readable (rot {rot2})");
+    var (_, _, rot3) = SurveyMath.SideLabel(0, 10, 0, 0, true, 1);
+    Check(Near(rot3, 90), $"vertical side text rotation 90 (got {rot3})");
+
+    var names = SurveyMath.VertexNames(3, null, "V", 0);
+    Check(names.SequenceEqual(new[] { "V0", "V1", "V2" }), "vertex names from prefix");
+    Throws<ToolArgumentException>(() => SurveyMath.VertexNames(3, new[] { "A", "B" }), "vertexNames count mismatch");
+}
+
 Console.WriteLine($"{passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

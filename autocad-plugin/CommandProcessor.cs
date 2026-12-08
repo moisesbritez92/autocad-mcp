@@ -92,6 +92,10 @@ namespace AutoCAD.MCP.Plugin
                 case "createblockdefinition":   return CreateBlockDefinition(request.Args);
                 case "purgedrawing":             return PurgeDrawing(request.Args);
 
+                // ── Survey ────────────────────────────
+                case "createpoints":             return CreatePoints(request.Args);
+                case "addsurveytable":           return AddSurveyTable(request.Args);
+
                 // ── Layouts / paper space ─────────────
                 case "createlayout":             return CreateLayout(request.Args);
                 case "addviewport":              return AddViewport(request.Args);
@@ -1988,6 +1992,432 @@ namespace AutoCAD.MCP.Plugin
         }
 
         // ═══════════════════════════════════════════════════════════════════
+        //  SURVEY: points, bearing/distance and coordinate tables
+        //  Plan coordinates: X = East, Y = North. Layers are created if missing.
+        // ═══════════════════════════════════════════════════════════════════
+
+        private static string GetOrCreateLayer(Transaction tr, Database db, string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "";
+            name = name.Trim();
+            var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+            if (lt.Has(name)) return name;
+            try { SymbolUtilityServices.ValidateSymbolName(name, false); }
+            catch (Exception) { throw new ToolArgumentException($"Invalid layer name '{name}'."); }
+            lt.UpgradeOpen();
+            var ltr = new LayerTableRecord { Name = name };
+            lt.Add(ltr);
+            tr.AddNewlyCreatedDBObject(ltr, true);
+            return name;
+        }
+
+        private static string DecimalSep(Dictionary<string, object>? args)
+        {
+            string sep = GetString(args, "decimalSeparator", ",");
+            if (sep != "," && sep != ".") throw new ToolArgumentException("decimalSeparator must be \",\" or \".\".");
+            return sep;
+        }
+
+        private DBText AddText(Transaction tr, BlockTableRecord btr, Database db, string text, double x, double y,
+                               double height, double rotationDeg, string layer, bool centered)
+        {
+            var t = new DBText { TextString = text, Height = height, Rotation = Deg2Rad(rotationDeg), Position = new Point3d(x, y, 0) };
+            if (centered)
+            {
+                t.HorizontalMode = TextHorizontalMode.TextCenter;
+                t.VerticalMode = TextVerticalMode.TextVerticalMid;
+                t.AlignmentPoint = new Point3d(x, y, 0);
+            }
+            if (!string.IsNullOrEmpty(layer)) t.Layer = layer;
+            btr.AppendEntity(t);
+            tr.AddNewlyCreatedDBObject(t, true);
+            if (centered) t.AdjustAlignment(db);
+            return t;
+        }
+
+        private object CreatePoints(Dictionary<string, object>? args)
+        {
+            var pts = GetArray(args, "points");
+            if (pts == null || pts.Count == 0) throw new ToolArgumentException("points is required: [{x, y, z?, name?, description?}, …].");
+            if (pts.Count > 50000) throw new ToolArgumentException("At most 50000 points per call.");
+            double h = GetDouble(args, "textHeight", 1.0);
+            if (h <= 0) throw new ToolArgumentException("textHeight must be > 0.");
+            bool use3d = GetBool(args, "use3d", false);
+            bool labels = GetBool(args, "labels", true);
+            string connect = GetString(args, "connect", "none").Trim().ToLowerInvariant();
+            if (connect != "none" && connect != "open" && connect != "closed")
+                throw new ToolArgumentException("connect must be none, open or closed.");
+            int zPrec = GetInt(args, "elevationPrecision", 2);
+            string sep = DecimalSep(args);
+
+            var fieldsArr = GetArray(args, "labelFields");
+            var fields = fieldsArr != null
+                ? fieldsArr.Select(f => (f?.ToString() ?? "").Trim().ToLowerInvariant()).ToList()
+                : new List<string> { "name" };
+            foreach (var f in fields)
+                if (f != "name" && f != "z" && f != "description")
+                    throw new ToolArgumentException($"labelFields: unknown field '{f}' (name, z, description).");
+
+            // Parse everything first: no partial drawing on a bad point.
+            var parsed = new List<(double x, double y, double? z, string name, string desc)>(pts.Count);
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var (x, y) = ReadXY(pts[i], $"points[{i}]");
+                var p = (JObject)pts[i]!;
+                double? z = p["z"] != null && p["z"]!.Type != JTokenType.Null ? ArgReader.ToDouble(p["z"]!.ToObject<object>()!, $"points[{i}].z") : null;
+                parsed.Add((x, y, z, p["name"]?.ToString() ?? "", p["description"]?.ToString() ?? ""));
+            }
+            if (connect != "none" && parsed.Count < 2) throw new ToolArgumentException("connect needs at least 2 points.");
+
+            var db = ActiveDb;
+            var created = new List<object>();
+            string? plHandle = null;
+            int labelCount = 0;
+            var acc = new ExtentsAccumulator();
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                string layer = GetOrCreateLayer(tr, db, GetString(args, "layer"));
+                string labelLayer = ArgReader.Has(args, "labelLayer") ? GetOrCreateLayer(tr, db, GetString(args, "labelLayer")) : layer;
+                string lineLayer = ArgReader.Has(args, "lineLayer") ? GetOrCreateLayer(tr, db, GetString(args, "lineLayer")) : layer;
+                var btr = OpenModelSpace(tr, db);
+
+                foreach (var p in parsed)
+                {
+                    var dp = new DBPoint(new Point3d(p.x, p.y, use3d ? p.z ?? 0 : 0));
+                    if (layer != "") dp.Layer = layer;
+                    btr.AppendEntity(dp);
+                    tr.AddNewlyCreatedDBObject(dp, true);
+                    acc.Add(p.x, p.y, p.x, p.y);
+
+                    if (labels)
+                    {
+                        int line = 0;
+                        foreach (var f in fields)
+                        {
+                            string text = f switch
+                            {
+                                "name" => p.name,
+                                "z" => p.z.HasValue ? SurveyMath.FormatNumber(p.z.Value, zPrec, sep) : "",
+                                _ => p.desc,
+                            };
+                            if (string.IsNullOrWhiteSpace(text)) continue;
+                            AddText(tr, btr, db, text, p.x + 0.6 * h, p.y + 0.3 * h - line * 1.6 * h, h, 0, labelLayer, false);
+                            line++; labelCount++;
+                        }
+                    }
+                    if (created.Count < 500) created.Add(new { name = p.name, handle = dp.Handle.ToString() });
+                }
+
+                if (connect != "none")
+                {
+                    var pl = new Polyline();
+                    for (int i = 0; i < parsed.Count; i++) pl.AddVertexAt(i, new Point2d(parsed[i].x, parsed[i].y), 0, 0, 0);
+                    pl.Closed = connect == "closed";
+                    if (lineLayer != "") pl.Layer = lineLayer;
+                    btr.AppendEntity(pl);
+                    tr.AddNewlyCreatedDBObject(pl, true);
+                    plHandle = pl.Handle.ToString();
+                }
+
+                if (ArgReader.Has(args, "pdmode")) db.Pdmode = GetInt(args, "pdmode");
+                if (ArgReader.Has(args, "pdsize")) db.Pdsize = GetDouble(args, "pdsize");
+                tr.Commit();
+            }
+
+            var dupes = parsed.Where(p => p.name != "").GroupBy(p => p.name).Where(g => g.Count() > 1).Select(g => g.Key).Take(20).ToList();
+            var notes = new List<string>();
+            if (dupes.Count > 0) notes.Add($"Duplicate point names: {string.Join(", ", dupes)}.");
+            if (db.Pdmode == 0) notes.Add("PDMODE is 0 (points show as dots): pass pdmode 3 (X) or 35 to see them.");
+            return new
+            {
+                status = "success",
+                message = $"{parsed.Count} points created",
+                count = parsed.Count,
+                labels = labelCount,
+                points = created,
+                pointsListed = created.Count,
+                polylineHandle = plHandle,
+                extents = acc.HasValue ? new { minX = acc.MinX, minY = acc.MinY, maxX = acc.MaxX, maxY = acc.MaxY } : null,
+                notes,
+            };
+        }
+
+        /// <summary>Builds a table: title row (merged), header row, data rows and merged footer rows.</summary>
+        private Table MakeTable(Transaction tr, BlockTableRecord btr, Database db, double x, double y, string title,
+                                string[] header, List<string[]> rows, List<string> footer, double h, string layer)
+        {
+            int cols = header.Length;
+            int nRows = 2 + rows.Count + footer.Count;
+            double margin = h * 0.4;
+            // The per-cell margins only took effect vertically (verified): the style's horizontal margin
+            // (1.5 in acadiso, i.e. 1.5 m in a drawing in metres) still applied and wrapped "P1-P2".
+            // Size the columns with the larger of both so the text never wraps.
+            var ts = (TableStyle)tr.GetObject(db.Tablestyle, OpenMode.ForRead);
+            double hMargin = Math.Max(margin, ts.HorizontalCellMargin);
+            var widths = new double[cols];
+            for (int c = 0; c < cols; c++)
+            {
+                double w = SurveyMath.TextWidth(header[c], h);
+                foreach (var r in rows) w = Math.Max(w, SurveyMath.TextWidth(r[c], h));
+                widths[c] = w + 2 * hMargin + 0.5 * h;
+            }
+            double needed = Math.Max(SurveyMath.TextWidth(title, h * 1.2), footer.Select(f => SurveyMath.TextWidth(f, h)).DefaultIfEmpty(0).Max()) + 2 * hMargin + 0.5 * h;
+            if (widths.Sum() < needed) { double k = needed / widths.Sum(); for (int c = 0; c < cols; c++) widths[c] *= k; }
+
+            var t = new Table { TableStyle = db.Tablestyle, Position = new Point3d(x, y, 0) };
+            t.SetSize(nRows, cols);
+            t.SetRowHeight(h + 2 * margin);
+            for (int c = 0; c < cols; c++) t.Columns[c].Width = widths[c];
+            if (layer != "") t.Layer = layer;
+
+            try { t.MergeCells(CellRange.Create(t, 0, 0, 0, cols - 1)); } catch { /* already merged by the style */ }
+            t.Rows[0].Style = "_TITLE";
+            t.Rows[1].Style = "_HEADER";
+            for (int r = 2; r < nRows; r++) t.Rows[r].Style = "_DATA";
+            for (int r = 0; r < nRows; r++)
+                for (int c = 0; c < cols; c++)
+                {
+                    var cell = t.Cells[r, c];
+                    cell.TextHeight = r == 0 ? h * 1.2 : h;
+                    cell.Alignment = CellAlignment.MiddleCenter;
+                    cell.Borders.Top.Margin = margin; cell.Borders.Bottom.Margin = margin;
+                    cell.Borders.Left.Margin = margin; cell.Borders.Right.Margin = margin;
+                }
+            t.Rows[0].Height = h * 1.2 + 2 * margin;
+            t.Cells[0, 0].TextString = title;
+            for (int c = 0; c < cols; c++) t.Cells[1, c].TextString = header[c];
+            for (int r = 0; r < rows.Count; r++)
+                for (int c = 0; c < cols; c++) t.Cells[2 + r, c].TextString = rows[r][c];
+            for (int f = 0; f < footer.Count; f++)
+            {
+                int r = 2 + rows.Count + f;
+                if (cols > 1) t.MergeCells(CellRange.Create(t, r, 0, r, cols - 1));
+                t.Cells[r, 0].TextString = footer[f];
+                t.Cells[r, 0].Alignment = CellAlignment.MiddleLeft;
+            }
+            t.GenerateLayout();
+            // Safety net: a row much taller than the shortest one has wrapped text → widen and retry.
+            for (int pass = 0; pass < 5; pass++)
+            {
+                double minH = double.MaxValue, maxH = 0;
+                for (int r = 1; r < nRows; r++) { minH = Math.Min(minH, t.Rows[r].Height); maxH = Math.Max(maxH, t.Rows[r].Height); }
+                if (maxH <= minH * 1.4) break;
+                for (int c = 0; c < cols; c++) t.Columns[c].Width *= 1.2;
+                t.GenerateLayout();
+            }
+            btr.AppendEntity(t);
+            tr.AddNewlyCreatedDBObject(t, true);
+            return t;
+        }
+
+        private object AddSurveyTable(Dictionary<string, object>? args)
+        {
+            var db = ActiveDb;
+            string sep = DecimalSep(args);
+            int distPrec = GetInt(args, "precision", 2);
+            int coordPrec = GetInt(args, "coordinatePrecision", 2);
+            int secDec = GetInt(args, "secondsDecimals", 0);
+            string west = GetString(args, "westLetter", "O").Trim();
+            if (west != "O" && west != "W") throw new ToolArgumentException("westLetter must be \"O\" or \"W\".");
+            double h = GetDouble(args, "textHeight", 1.0);
+            if (h <= 0) throw new ToolArgumentException("textHeight must be > 0.");
+            string labelMode = GetString(args, "labelSides", "none").Trim().ToLowerInvariant();
+            if (labelMode != "none" && labelMode != "distance" && labelMode != "bearing" && labelMode != "both")
+                throw new ToolArgumentException("labelSides must be none, distance, bearing or both.");
+            bool labelVertices = GetBool(args, "labelVertices", false);
+            bool wantBearings = GetBool(args, "bearingTable", true);
+            bool wantCoords = GetBool(args, "coordinateTable", true);
+            bool wantAzimuth = GetBool(args, "includeAzimuth", false);
+            string areaFormat = GetString(args, "areaFormat", "m2").Trim().ToLowerInvariant();
+            if (areaFormat != "m2" && areaFormat != "ha" && areaFormat != "both" && areaFormat != "none")
+                throw new ToolArgumentException("areaFormat must be m2, ha, both or none.");
+            string? units = ScaleMath.UnitsFromInsunits((int)db.Insunits);
+            string u = units ?? "";
+
+            // ── vertices ──
+            var verts = new List<(double x, double y)>();
+            bool closed;
+            var notes = new List<string>();
+            bool hasHandle = ArgReader.Has(args, "handle"), hasPoints = ArgReader.Has(args, "points");
+            if (hasHandle == hasPoints) throw new ToolArgumentException("Give either 'handle' (a polyline) or 'points', not both.");
+            if (hasHandle)
+            {
+                using var tr0 = db.TransactionManager.StartTransaction();
+                var obj = tr0.GetObject(HandleToObjectId(db, ReqString(args, "handle")), OpenMode.ForRead);
+                if (obj is not Polyline pl) throw new ToolArgumentException($"handle must be a polyline (got {obj.GetType().Name}).");
+                for (int i = 0; i < pl.NumberOfVertices; i++)
+                {
+                    var p = pl.GetPoint2dAt(i);
+                    verts.Add((p.X, p.Y));
+                    if (Math.Abs(pl.GetBulgeAt(i)) > 1e-12 && (pl.Closed || i < pl.NumberOfVertices - 1))
+                        notes.Add($"Side {i + 1} is an arc: its chord is used.");
+                }
+                closed = pl.Closed;
+                tr0.Commit();
+            }
+            else
+            {
+                var arr = GetArray(args, "points")!;
+                for (int i = 0; i < arr.Count; i++) verts.Add(ReadXY(arr[i], $"points[{i}]"));
+                closed = GetBool(args, "closed", true);
+            }
+            // A closing vertex repeated at the end closes the figure.
+            if (verts.Count > 2 && Math.Abs(verts[0].x - verts[^1].x) < 1e-9 && Math.Abs(verts[0].y - verts[^1].y) < 1e-9)
+            {
+                verts.RemoveAt(verts.Count - 1);
+                closed = true;
+            }
+            if (verts.Count < 2) throw new ToolArgumentException("At least 2 vertices are needed.");
+            if (closed && verts.Count < 3) throw new ToolArgumentException("A closed figure needs at least 3 vertices.");
+            if (GetBool(args, "reverse", false)) verts.Reverse();
+
+            var nameArr = GetArray(args, "vertexNames");
+            var names = SurveyMath.VertexNames(verts.Count,
+                nameArr?.Select(t => t?.ToString() ?? "").ToList(),
+                GetString(args, "vertexPrefix", "P"), GetInt(args, "startIndex", 1));
+
+            double signed = closed ? SurveyMath.SignedArea(verts) : 0;
+            bool? ccw = closed ? signed > 0 : (bool?)null;
+
+            // ── sides ──
+            int nSides = closed ? verts.Count : verts.Count - 1;
+            var sides = new List<(string from, string to, double az, string bearing, double dist)>();
+            double perimeter = 0;
+            for (int i = 0; i < nSides; i++)
+            {
+                var a = verts[i]; var b = verts[(i + 1) % verts.Count];
+                double d = Math.Sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+                if (d < 1e-9) throw new ToolArgumentException($"Vertices {names[i]} and {names[(i + 1) % verts.Count]} coincide.");
+                double az = SurveyMath.Azimuth(a.x, a.y, b.x, b.y);
+                sides.Add((names[i], names[(i + 1) % verts.Count], az, SurveyMath.FormatBearing(az, secDec, sep, west), d));
+                perimeter += d;
+            }
+            var angles = new double?[verts.Count];
+            if (closed)
+                for (int i = 0; i < verts.Count; i++)
+                    angles[i] = SurveyMath.InteriorAngle(verts[(i + verts.Count - 1) % verts.Count], verts[i], verts[(i + 1) % verts.Count], ccw!.Value);
+            double area = Math.Abs(signed);
+            bool wantAngles = closed && GetBool(args, "includeInteriorAngles", true);
+
+            string Dist(double v) => SurveyMath.FormatNumber(v, distPrec, sep);
+            string Coord(double v) => SurveyMath.FormatNumber(v, coordPrec, sep);
+
+            var handles = new List<string>();
+            object? bearingTableInfo = null, coordTableInfo = null;
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                string layer = GetOrCreateLayer(tr, db, GetString(args, "layer"));
+                string labelLayer = ArgReader.Has(args, "labelLayer") ? GetOrCreateLayer(tr, db, GetString(args, "labelLayer")) : layer;
+                var btr = OpenModelSpace(tr, db);
+
+                double minX = verts.Min(v => v.x), maxX = verts.Max(v => v.x), maxY = verts.Max(v => v.y);
+                double tx = ArgReader.Has(args, "x") ? Req(args, "x") : maxX + 6 * h;
+                double ty = ArgReader.Has(args, "y") ? Req(args, "y") : maxY;
+                double gap = 2 * h;
+
+                if (wantBearings)
+                {
+                    var header = new List<string> { "Lado", "Rumbo", u != "" ? $"Distancia ({u})" : "Distancia" };
+                    if (wantAzimuth) header.Add("Azimut");
+                    var rows = sides.Select(s =>
+                    {
+                        var r = new List<string> { $"{s.from}-{s.to}", s.bearing, Dist(s.dist) };
+                        if (wantAzimuth) r.Add(SurveyMath.FormatDms(s.az, secDec, sep));
+                        return r.ToArray();
+                    }).ToList();
+                    var footer = new List<string> { $"Perímetro: {Dist(perimeter)}{(u != "" ? " " + u : "")}" };
+                    if (closed && areaFormat != "none")
+                    {
+                        string m2 = $"{SurveyMath.FormatNumber(area, distPrec, sep)}{(u != "" ? $" {u}²" : "")}";
+                        string ha = u == "m" ? $"{SurveyMath.FormatNumber(area / 10000, 4, sep)} ha" : "";
+                        if (areaFormat == "ha" && ha == "") notes.Add("areaFormat 'ha' needs a drawing in metres; m² shown.");
+                        footer.Insert(0, "Superficie: " + (areaFormat == "both" && ha != "" ? $"{m2} ({ha})" : areaFormat == "ha" && ha != "" ? ha : m2));
+                    }
+                    var t = MakeTable(tr, btr, db, tx, ty, GetString(args, "bearingTitle", "CUADRO DE RUMBOS Y DISTANCIAS"),
+                                      header.ToArray(), rows, footer, h, layer);
+                    handles.Add(t.Handle.ToString());
+                    bearingTableInfo = new { handle = t.Handle.ToString(), x = tx, y = ty, width = t.Width, height = t.Height };
+                    ty -= t.Height + gap;
+                }
+                if (wantCoords)
+                {
+                    var header = new List<string> { "Vértice", "Este (X)", "Norte (Y)" };
+                    if (wantAngles) header.Add("Ángulo interno");
+                    var rows = verts.Select((v, i) =>
+                    {
+                        var r = new List<string> { names[i], Coord(v.x), Coord(v.y) };
+                        if (wantAngles) r.Add(SurveyMath.FormatDms(angles[i]!.Value, secDec, sep));
+                        return r.ToArray();
+                    }).ToList();
+                    var t = MakeTable(tr, btr, db, tx, ty, GetString(args, "coordinateTitle", "CUADRO DE COORDENADAS"),
+                                      header.ToArray(), rows, new List<string>(), h, layer);
+                    handles.Add(t.Handle.ToString());
+                    coordTableInfo = new { handle = t.Handle.ToString(), x = tx, y = ty, width = t.Width, height = t.Height };
+                }
+
+                int labelCount = 0;
+                if (labelMode != "none")
+                {
+                    double off = 0.9 * h;
+                    for (int i = 0; i < nSides; i++)
+                    {
+                        var a = verts[i]; var b = verts[(i + 1) % verts.Count];
+                        var (outside, inside, rot) = SurveyMath.SideLabel(a.x, a.y, b.x, b.y, ccw, off);
+                        if (labelMode == "distance" || labelMode == "both")
+                        {
+                            AddText(tr, btr, db, Dist(sides[i].dist) + (u != "" ? " " + u : ""), outside.x, outside.y, h, rot, labelLayer, true);
+                            labelCount++;
+                        }
+                        if (labelMode == "bearing" || labelMode == "both")
+                        {
+                            var pos = labelMode == "both" ? inside : outside;
+                            AddText(tr, btr, db, sides[i].bearing, pos.x, pos.y, h * 0.8, rot, labelLayer, true);
+                            labelCount++;
+                        }
+                    }
+                }
+                if (labelVertices)
+                {
+                    for (int i = 0; i < verts.Count; i++)
+                    {
+                        (double x, double y) dir;
+                        if (closed) dir = SurveyMath.VertexOutward(verts[(i + verts.Count - 1) % verts.Count], verts[i], verts[(i + 1) % verts.Count], ccw!.Value);
+                        else if (i == 0) dir = Unit(verts[0].x - verts[1].x, verts[0].y - verts[1].y);
+                        else if (i == verts.Count - 1) dir = Unit(verts[i].x - verts[i - 1].x, verts[i].y - verts[i - 1].y);
+                        else dir = SurveyMath.VertexOutward(verts[i - 1], verts[i], verts[i + 1], true);
+                        AddText(tr, btr, db, names[i], verts[i].x + dir.x * 1.5 * h, verts[i].y + dir.y * 1.5 * h, h, 0, labelLayer, true);
+                        labelCount++;
+                    }
+                }
+                tr.Commit();
+
+                return new
+                {
+                    status = "success",
+                    message = $"{(closed ? "Closed" : "Open")} figure with {verts.Count} vertices" +
+                              (handles.Count > 0 ? $", {handles.Count} table(s)" : "") + (labelCount > 0 ? $", {labelCount} labels" : ""),
+                    closed,
+                    orientation = closed ? (ccw == true ? "counter-clockwise" : "clockwise") : null,
+                    drawingUnits = units,
+                    area = closed ? area : (double?)null,
+                    perimeter,
+                    sides = sides.Select(s => new { from = s.from, to = s.to, bearing = s.bearing, azimuth = s.az, distance = s.dist }),
+                    vertices = verts.Select((v, i) => new { name = names[i], x = v.x, y = v.y, interiorAngle = angles[i], interiorAngleDms = angles[i].HasValue ? SurveyMath.FormatDms(angles[i]!.Value, secDec, sep) : null }),
+                    bearingTable = bearingTableInfo,
+                    coordinateTable = coordTableInfo,
+                    labels = labelCount,
+                    notes,
+                };
+            }
+
+            static (double x, double y) Unit(double x, double y)
+            {
+                double l = Math.Sqrt(x * x + y * y);
+                return l < 1e-12 ? (0, 1) : (x / l, y / l);
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════════════
         //  LAYOUTS / PAPER SPACE
         //  Paper-space units are mm. The origin (0,0) is the lower-left corner of the
         //  printable area (plot offset 0,0 relative to the printable area).
@@ -2071,7 +2501,7 @@ namespace AutoCAD.MCP.Plugin
             var names = new List<string>();
             for (int i = 0; i < canon.Count; i++)
             {
-                string c = canon[i];
+                string c = canon[i] ?? "";
                 string local = "";
                 try { local = psv.GetLocaleMediaName(ps, i); } catch { /* some devices */ }
                 if (string.Equals(c, requested, StringComparison.OrdinalIgnoreCase) || Norm(c) == want ||

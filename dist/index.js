@@ -7,6 +7,7 @@ import fs from "fs/promises";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { sendAutoCADCommand } from "./autocadClient.js";
+import { parsePointsText, readPointsFile } from "./pointsParser.js";
 import { resolveHouseSpec } from "./nlpParser.js";
 import { generateLayout } from "./layoutEngine.js";
 import { generateLSP, writeLSPToTemp, writeRunScript } from "./lspGenerator.js";
@@ -212,6 +213,21 @@ const PLOT_AREA_PROPS = {
         properties: { minX: { type: "number" }, minY: { type: "number" }, maxX: { type: "number" }, maxY: { type: "number" } },
         required: ["minX", "minY", "maxX", "maxY"],
     },
+};
+// Options shared by create_points and import_points (passed to the plugin's CreatePoints).
+const POINT_DRAW_PROPS = {
+    layer: { type: "string", description: "Layer for the points (created if missing), e.g. 'PUNTOS'" },
+    labelLayer: { type: "string", description: "Layer for the labels (default: same as layer; created if missing)" },
+    lineLayer: { type: "string", description: "Layer for the connecting polyline (default: same as layer)" },
+    labels: { type: "boolean", description: "Write labels next to each point (default true)" },
+    labelFields: { type: "array", items: { type: "string", enum: ["name", "z", "description"] }, description: "Label lines, in order (default ['name'])" },
+    textHeight: { type: "number", description: "Label height in drawing units (default 1.0; in a drawing in metres 1.0 = 2 mm at 1:500)" },
+    elevationPrecision: { type: "number", description: "Decimals of the elevation label (default 2)" },
+    decimalSeparator: { type: "string", enum: [",", "."], description: "Decimal separator in labels (default ',')" },
+    use3d: { type: "boolean", description: "Place points at their elevation (Z). Default false: Z = 0, elevation only in the label" },
+    connect: { type: "string", enum: ["none", "open", "closed"], description: "Join the points in order with a polyline (default none). 'closed' for a parcel boundary" },
+    pdmode: { type: "number", description: "Point style for the drawing (PDMODE), e.g. 3 = X, 35 = circle with cross. Points are dots with 0" },
+    pdsize: { type: "number", description: "Point size (PDSIZE): > 0 drawing units, < 0 % of the screen" },
 };
 // Handler for listing tools
 server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -843,6 +859,78 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                     }
                 }
             },
+            // ── Survey: points and coordinate tables (live plugin) ──────────
+            {
+                name: "create_points",
+                description: "Creates survey points (POINT entities) in one transaction, with labels (name, elevation, description) and optionally a polyline joining them. Plan coordinates: x = East, y = North. Returns the handles and the extents.",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        points: {
+                            type: "array",
+                            items: {
+                                type: "object",
+                                properties: { x: { type: "number", description: "East" }, y: { type: "number", description: "North" }, z: { type: "number" }, name: { type: "string" }, description: { type: "string" } },
+                                required: ["x", "y"],
+                            },
+                        },
+                        ...POINT_DRAW_PROPS,
+                    },
+                    required: ["points"]
+                }
+            },
+            {
+                name: "import_points",
+                description: "Imports a survey points file (CSV/TXT) into the open drawing: any column order (PENZD, PNEZD, ENZ, …), delimiter (tab, ';', ',', spaces) and decimal separator (',' or '.') detected automatically, header line skipped. Warns when E and N look swapped for UTM. dryRun only parses and shows the result. Then use add_survey_table on the boundary polyline.",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        filePath: { type: "string", description: "Absolute path of the .csv/.txt file" },
+                        format: { type: "string", description: "Column order: P = name, E/X = east, N/Y = north, Z = elevation, D = description, - = ignore. Default PENZD" },
+                        delimiter: { type: "string", enum: ["auto", ",", ";", "tab", "space"], description: "Default auto" },
+                        fileDecimalSeparator: { type: "string", enum: ["auto", ".", ","], description: "Decimal separator used in the FILE (default auto)" },
+                        skipInvalid: { type: "boolean", description: "Import the valid lines even if some are invalid (default false: nothing is drawn)" },
+                        dryRun: { type: "boolean", description: "Only parse the file and report (nothing is drawn)" },
+                        ...POINT_DRAW_PROPS,
+                    },
+                    required: ["filePath"]
+                }
+            },
+            {
+                name: "add_survey_table",
+                description: "Computes and draws the bearing/distance table (CUADRO DE RUMBOS Y DISTANCIAS: side, bearing N 45°12'30\" E, distance, perimeter and area) and the coordinate table (vertex, East, North, interior angle) of a polyline or a list of points, optionally labelling each side with its distance/bearing and each vertex with its name. Returns all values (also usable with both tables off). Interior angles and inside/outside follow the polygon orientation.",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        handle: { type: "string", description: "Polyline handle (closed for a parcel). Arcs use their chord" },
+                        points: { type: "array", items: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] }, description: "Vertices instead of a polyline" },
+                        closed: { type: "boolean", description: "With points: closed figure (default true)" },
+                        reverse: { type: "boolean", description: "Reverse the vertex order" },
+                        vertexNames: { type: "array", items: { type: "string" }, description: "One name per vertex (default P1, P2, …)" },
+                        vertexPrefix: { type: "string", description: "Prefix of the default names (default 'P')" },
+                        startIndex: { type: "number", description: "First number of the default names (default 1)" },
+                        bearingTable: { type: "boolean", description: "Draw the bearing/distance table (default true)" },
+                        coordinateTable: { type: "boolean", description: "Draw the coordinate table (default true)" },
+                        includeInteriorAngles: { type: "boolean", description: "Interior angle column (closed figures, default true)" },
+                        includeAzimuth: { type: "boolean", description: "Azimuth column in the bearing table (default false)" },
+                        areaFormat: { type: "string", enum: ["m2", "ha", "both", "none"], description: "Area row of a closed figure (default m2)" },
+                        x: { type: "number", description: "Top-left corner of the tables (default: right of the figure)" },
+                        y: { type: "number" },
+                        textHeight: { type: "number", description: "Text height in drawing units (default 1.0)" },
+                        precision: { type: "number", description: "Decimals of distances and area (default 2)" },
+                        coordinatePrecision: { type: "number", description: "Decimals of coordinates (default 2)" },
+                        secondsDecimals: { type: "number", description: "Decimals of the seconds in bearings and angles (default 0)" },
+                        decimalSeparator: { type: "string", enum: [",", "."], description: "Default ','" },
+                        westLetter: { type: "string", enum: ["O", "W"], description: "West in bearings: O (oeste, default) or W" },
+                        labelSides: { type: "string", enum: ["none", "distance", "bearing", "both"], description: "Text along each side: distance outside, bearing inside (default none)" },
+                        labelVertices: { type: "boolean", description: "Vertex names outside each vertex (default false)" },
+                        layer: { type: "string", description: "Layer for tables and labels (created if missing)" },
+                        labelLayer: { type: "string", description: "Layer for side/vertex labels (default: layer)" },
+                        bearingTitle: { type: "string", description: "Default 'CUADRO DE RUMBOS Y DISTANCIAS'" },
+                        coordinateTitle: { type: "string", description: "Default 'CUADRO DE COORDENADAS'" }
+                    }
+                }
+            },
             // ── Layouts / paper space (live plugin) ─────────────────────────
             {
                 name: "create_layout",
@@ -1271,6 +1359,48 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             ...(failures > 0 ? { isError: failures === drawings.length } : {}),
         };
     }
+    // ── Import survey points (parse here, draw with the plugin) ──
+    if (name === "import_points") {
+        const filePath = requireString(args, "filePath");
+        let text;
+        try {
+            text = await readPointsFile(filePath);
+        }
+        catch (e) {
+            invalid(`Cannot read ${filePath}: ${e.message}`);
+        }
+        let parsed;
+        try {
+            parsed = parsePointsText(text, { format: optString(args, "format"), delimiter: args.delimiter, decimalSeparator: args.fileDecimalSeparator });
+        }
+        catch (e) {
+            invalid(e.message);
+        }
+        const detected = `format ${parsed.format}, delimiter '${parsed.delimiter}', decimal '${parsed.decimalSeparator}'${parsed.headerSkipped ? ", header line skipped" : ""}`;
+        const summary = [
+            `${parsed.points.length} points read from ${path.basename(filePath)} (${detected}).`,
+            ...parsed.warnings.map(w => `WARNING: ${w}`),
+            ...(parsed.errors.length ? [`${parsed.errors.length} invalid line(s):`, ...parsed.errors.slice(0, 20).map(e => `  ${e}`), ...(parsed.errors.length > 20 ? ["  …"] : [])] : []),
+        ];
+        const preview = parsed.points.slice(0, 5).map(p => `  ${p.name ?? "(no name)"}: E ${p.x}  N ${p.y}${p.z !== undefined ? `  Z ${p.z}` : ""}${p.description ? `  ${p.description}` : ""}`);
+        if (parsed.points.length === 0 || (parsed.errors.length > 0 && !args.skipInvalid)) {
+            const why = parsed.points.length === 0 ? "Nothing to import." : "Nothing was drawn: fix the lines or pass skipInvalid: true.";
+            return { content: [{ type: "text", text: [...summary, why].join("\n") }], isError: true };
+        }
+        if (args.dryRun) {
+            return { content: [{ type: "text", text: [...summary, "First points:", ...preview, "dryRun: nothing was drawn."].join("\n") }] };
+        }
+        const drawArgs = {};
+        for (const k of Object.keys(POINT_DRAW_PROPS))
+            if (args[k] !== undefined)
+                drawArgs[k] = args[k];
+        drawArgs.points = parsed.points.map(p => ({ x: p.x, y: p.y, z: p.z, name: p.name, description: p.description }));
+        const result = await sendAutoCADCommand("CreatePoints", drawArgs);
+        return {
+            content: [{ type: "text", text: [...summary, JSON.stringify(result, null, 2)].join("\n") }],
+            ...(result?.status === "error" ? { isError: true } : {}),
+        };
+    }
     // ── Validation tools ─────────────────────────────────────────
     if (name === "validate_drawing") {
         const contextJsonPath = String(args.contextJsonPath);
@@ -1372,6 +1502,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         create_block_definition: "CreateBlockDefinition",
         // Phase 2: Maintenance
         purge_drawing: "PurgeDrawing",
+        // Survey
+        create_points: "CreatePoints",
+        add_survey_table: "AddSurveyTable",
         // Layouts / paper space
         create_layout: "CreateLayout",
         add_viewport: "AddViewport",

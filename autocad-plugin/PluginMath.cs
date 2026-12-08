@@ -366,6 +366,141 @@ namespace AutoCAD.MCP.Plugin
             => x < -tol || y < -tol || x + w > printableW + tol || y + h > printableH + tol;
     }
 
+    /// <summary>
+    /// Survey computations for bearing/distance and coordinate tables (plan coordinates: X = East,
+    /// Y = North). Azimuths are measured clockwise from North.
+    /// </summary>
+    public static class SurveyMath
+    {
+        /// <summary>Azimuth in degrees [0, 360) of the direction p1 → p2.</summary>
+        public static double Azimuth(double x1, double y1, double x2, double y2)
+        {
+            double a = Math.Atan2(x2 - x1, y2 - y1) * 180.0 / Math.PI;
+            if (a < 0) a += 360;
+            if (a >= 360) a -= 360;
+            return a;
+        }
+
+        /// <summary>Quadrant bearing of an azimuth: ("N"|"S", angle 0–90°, "E"|west letter).</summary>
+        public static (string ns, double angle, string ew) Bearing(double azimuth, string west = "O")
+        {
+            double az = ((azimuth % 360) + 360) % 360;
+            if (az <= 90) return ("N", az, "E");
+            if (az <= 180) return ("S", 180 - az, "E");
+            if (az <= 270) return ("S", az - 180, west);
+            return ("N", 360 - az, west);
+        }
+
+        /// <summary>Degrees → D°MM'SS" with the seconds rounded to secondsDecimals (carries into minutes/degrees).</summary>
+        public static string FormatDms(double degrees, int secondsDecimals = 0, string decimalSeparator = ",")
+        {
+            if (secondsDecimals < 0 || secondsDecimals > 4) throw new ToolArgumentException("secondsDecimals must be between 0 and 4.");
+            double factor = Math.Pow(10, secondsDecimals);
+            double totalSec = Math.Round(Math.Abs(degrees) * 3600 * factor, MidpointRounding.AwayFromZero) / factor;
+            long d = (long)Math.Floor(totalSec / 3600 + 1e-9);
+            double rem = Math.Max(0, totalSec - d * 3600);
+            long m = (long)Math.Floor(rem / 60 + 1e-9);
+            double s = Math.Max(0, rem - m * 60);
+            string fmt = secondsDecimals > 0 ? "00." + new string('0', secondsDecimals) : "00";
+            string ss = s.ToString(fmt, CultureInfo.InvariantCulture).Replace(".", decimalSeparator);
+            return $"{(degrees < 0 ? "-" : "")}{d}°{m:00}'{ss}\"";
+        }
+
+        /// <summary>Azimuth → bearing text, e.g. N 45°12'30" E.</summary>
+        public static string FormatBearing(double azimuth, int secondsDecimals = 0, string decimalSeparator = ",", string west = "O")
+        {
+            var (ns, angle, ew) = Bearing(azimuth, west);
+            return $"{ns} {FormatDms(angle, secondsDecimals, decimalSeparator)} {ew}";
+        }
+
+        public static string FormatNumber(double v, int precision, string decimalSeparator)
+        {
+            if (precision < 0 || precision > 8) throw new ToolArgumentException("precision must be between 0 and 8.");
+            return v.ToString("F" + precision, CultureInfo.InvariantCulture).Replace(".", decimalSeparator);
+        }
+
+        /// <summary>Signed area (shoelace, relative to the first vertex for precision with UTM values): &gt; 0 = counter-clockwise.</summary>
+        public static double SignedArea(IList<(double x, double y)> pts)
+        {
+            if (pts.Count < 3) return 0;
+            double ox = pts[0].x, oy = pts[0].y, a = 0;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var p = pts[i]; var q = pts[(i + 1) % pts.Count];
+                a += (p.x - ox) * (q.y - oy) - (q.x - ox) * (p.y - oy);
+            }
+            return a / 2;
+        }
+
+        /// <summary>Interior angle (degrees) at v of a polygon, given its orientation. Works for reflex vertices.</summary>
+        public static double InteriorAngle((double x, double y) prev, (double x, double y) v, (double x, double y) next, bool counterClockwise)
+        {
+            double an = Math.Atan2(next.y - v.y, next.x - v.x);
+            double ap = Math.Atan2(prev.y - v.y, prev.x - v.x);
+            double sweep = counterClockwise ? AngleMath.Normalize(ap - an) : AngleMath.Normalize(an - ap);
+            return sweep * 180.0 / Math.PI;
+        }
+
+        /// <summary>
+        /// Label positions for a side p1 → p2: midpoint pushed to the outside and to the inside of the
+        /// polygon by offset, and a text rotation (degrees) kept readable (-90, 90]. For an open line
+        /// "outside" is the left side.
+        /// </summary>
+        public static ((double x, double y) outside, (double x, double y) inside, double rotation) SideLabel(
+            double x1, double y1, double x2, double y2, bool? counterClockwise, double offset)
+        {
+            double dx = x2 - x1, dy = y2 - y1, len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1e-12) throw new ToolArgumentException("Zero-length side.");
+            double ux = dx / len, uy = dy / len;
+            // Left normal (-uy, ux). In a CCW polygon the interior is on the left → outside is the right.
+            double sx = -uy, sy = ux;
+            if (counterClockwise == true) { sx = uy; sy = -ux; }
+            double mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+            double rot = Math.Atan2(dy, dx) * 180.0 / Math.PI;
+            if (rot > 90) rot -= 180;
+            else if (rot <= -90) rot += 180;
+            return ((mx + sx * offset, my + sy * offset), (mx - sx * offset, my - sy * offset), rot);
+        }
+
+        /// <summary>Unit direction pointing away from the polygon at vertex v (bisector of the exterior side).</summary>
+        public static (double x, double y) VertexOutward((double x, double y) prev, (double x, double y) v, (double x, double y) next, bool counterClockwise)
+        {
+            double ax = prev.x - v.x, ay = prev.y - v.y, al = Math.Sqrt(ax * ax + ay * ay);
+            double bx = next.x - v.x, by = next.y - v.y, bl = Math.Sqrt(bx * bx + by * by);
+            if (al < 1e-12 || bl < 1e-12) return (0, 1);
+            double sx = ax / al + bx / bl, sy = ay / al + by / bl, sl = Math.Sqrt(sx * sx + sy * sy);
+            if (sl < 1e-9)
+            {
+                // straight vertex: outside normal of the side v → next
+                var (o, _, _) = SideLabel(v.x, v.y, next.x, next.y, counterClockwise, 1);
+                double mx = (v.x + next.x) / 2, my = (v.y + next.y) / 2;
+                return (o.x - mx, o.y - my);
+            }
+            // u1+u2 bisects the angle smaller than 180°: inside for a convex vertex, outside for a reflex one.
+            bool reflex = InteriorAngle(prev, v, next, counterClockwise) > 180;
+            return reflex ? (sx / sl, sy / sl) : (-sx / sl, -sy / sl);
+        }
+
+        /// <summary>
+        /// Approximate width of a single-line text (for table column widths). AutoCAD scales TrueType
+        /// fonts so the cap height is the text height, so Arial digits advance ~0.78 h and capitals up to ~0.93 h.
+        /// </summary>
+        public static double TextWidth(string s, double height) => (s ?? "").Length * height * 0.85;
+
+        /// <summary>Vertex names: the given list (must match the count) or prefix + number.</summary>
+        public static List<string> VertexNames(int count, IList<string>? names, string prefix = "P", int start = 1)
+        {
+            if (names != null && names.Count > 0)
+            {
+                if (names.Count != count) throw new ToolArgumentException($"vertexNames has {names.Count} names but there are {count} vertices.");
+                return new List<string>(names);
+            }
+            var list = new List<string>(count);
+            for (int i = 0; i < count; i++) list.Add(prefix + (start + i).ToString(CultureInfo.InvariantCulture));
+            return list;
+        }
+    }
+
     public static class CommandTokenizer
     {
         /// <summary>

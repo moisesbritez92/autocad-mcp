@@ -23,6 +23,7 @@ $env:AUTOCAD_IT=1; npm test           # + exportaciones reales con accoreconsole
 npm run test:plugin                   # tests del plugin sin AutoCAD (tests/plugin-math, enlaza PluginMath.cs)
 node tests/live/plugin-live.mjs <dwg abierto> <carpeta salida>   # caso UTM de prompt.md con AutoCAD + plugin (BORRA el espacio modelo del dibujo)
 node tests/live/layout-live.mjs <dwg abierto, en m> <carpeta salida>  # láminas, viewports a escala y PDF/PNG de la lámina (BORRA el espacio modelo y guarda el dibujo)
+node tests/live/survey-live.mjs <dwg abierto, en m> <carpeta salida>  # puntos desde CSV y cuadros de rumbos/coordenadas (BORRA el espacio modelo y guarda el dibujo)
 dotnet build autocad-plugin -c Release
 pwsh -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1   # AutoCAD cerrado; instala el bundle
 ```
@@ -59,6 +60,7 @@ pwsh -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1   # AutoCAD cerr
 - Si hay un comando activo (`CMDACTIVE` ≠ 0), la petición reintenta cada 200 ms y, pasado `MCP_AUTOCAD_BUSY_WAIT_MS` (20 s, menos que los 30 s del cliente), responde "AutoCAD is busy".
 - `run_command` sin `wait` y `undo` están encolados: verifica el resultado. `run_command` con `wait: true` usa `Editor.CommandAsync`, no acepta LISP, y si se acaban las entradas AutoCAD cierra el comando: revisa `lastPrompt`.
 - **Layouts** (`create_layout`, `add_viewport`): el espacio papel está en mm y el origen es la esquina inferior izquierda del área imprimible (desfase 0,0). `Layout.Initialize()` crea la ventana gráfica general sin cambiar de pestaña. La orientación se elige con `SheetMath.RotationFor`: el tamaño del papel se guarda sin rotar, así que la rotación 90 intercambia ancho y alto. `CustomScale` = mm de papel por unidad de dibujo (`ScaleMath`).
+- **Topografía** (`create_points`, `import_points`, `add_survey_table`): X = Este, Y = Norte, azimut desde el Norte en sentido horario (`SurveyMath`). El archivo de puntos se lee en TS (`src/pointsParser.ts`: detecta el delimitador y la coma decimal, y lee UTF-8, UTF-16 y Windows-1252) y se dibuja con `CreatePoints` en una sola transacción. Estas herramientas crean las capas que falten. **Tablas**: el margen por celda (`Borders.*.Margin`) solo se aplica en vertical. En horizontal sigue el del estilo (1,5 en acadiso, o sea 1,5 m en un dibujo en metros), así que el ancho de columna se calcula con el mayor de los dos, o el texto se parte.
 - .NET no descarga ensamblados: para probar un plugin nuevo hay que **reiniciar AutoCAD**. Instala con `install-plugin.ps1` y arranca `acad.exe <dwg> /b <scr>`, donde el `.scr` hace `(command "_.NETLOAD" "<bundle>/Contents/Windows/AutoCAD.MCP.Plugin.dll")`. **No** cargues `autocad-plugin\bin\Release\…`: está versionado y puede ser viejo.
 
 ---

@@ -160,6 +160,13 @@ npm start
 | `export_to_image` | DWG → PNG/JPG (headless, PublishToWeb plotters, nearest predefined pixel size); `window` or `layout` |
 | `batch_export` | Several DWGs → PDF/DXF/PNG/JPG, each output verified |
 
+#### Survey: Points & Coordinate Tables (3)
+| Tool | Description |
+|------|-------------|
+| `create_points` | POINT entities with labels (name, elevation, description) in one transaction; optional polyline joining them |
+| `import_points` | CSV/TXT survey file (PENZD, PNEZD, ENZ… any order; delimiter and decimal comma detected) → points. `dryRun` to check |
+| `add_survey_table` | Bearing/distance table (N 45°10'56" E), coordinate table with interior angles, area and perimeter; side and vertex labels |
+
 #### Layouts & Paper Space (5)
 | Tool | Description |
 |------|-------------|
@@ -226,6 +233,20 @@ and for angular dimensions `angleFormat` (`decimal` | `dms`). Example for a terr
 
 Missing required parameters now return an error (HTTP 400 from the plugin) instead of silently using 0.
 
+## Survey points and bearing/distance tables
+
+```jsonc
+// terreno.csv:  Punto;Este;Norte;Cota;Descripcion  /  P1;557367,858;7186887,924;125,30;Mojón …
+{ "name": "import_points", "arguments": { "filePath": "C:/obra/terreno.csv", "layer": "PUNTOS", "lineLayer": "LINDERO",
+  "connect": "closed", "labelFields": ["name", "z"], "textHeight": 0.8, "pdmode": 35, "pdsize": 0.5 } }
+{ "name": "add_survey_table", "arguments": { "handle": "<polylineHandle>", "layer": "CUADROS",
+  "labelSides": "both", "areaFormat": "both" } }
+```
+
+Bearings are quadrant bearings (`N 45°10'56" E`, west as `O` or `W`), distances and area in drawing units,
+interior angles from the polygon orientation (a reflex vertex gives > 180°). Defaults are Spanish
+(decimal comma, "CUADRO DE RUMBOS Y DISTANCIAS"); every value is also returned as JSON.
+
 ## Sheets at scale (layouts)
 
 Paper-space units are mm and the origin (0,0) is the lower-left corner of the printable area.
@@ -258,4 +279,5 @@ $env:AUTOCAD_IT=1; npm test   # + real exports with accoreconsole
 npm run test:plugin           # plugin math (angular mapping, extents) without AutoCAD
 npm run test:live -- <open.dwg> <outDir>   # prompt.md UTM case against AutoCAD + plugin (erases model space!)
 node tests/live/layout-live.mjs <open.dwg in m> <outDir>   # layouts, viewports, layout PDF (erases model space, saves the drawing)
+node tests/live/survey-live.mjs <open.dwg in m> <outDir>   # points import, bearing/distance tables (erases model space, saves the drawing)
 ```
